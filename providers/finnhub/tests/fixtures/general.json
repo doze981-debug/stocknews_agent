@@ -1,0 +1,6 @@
+[
+ {"category": "top news", "datetime": 1759933800, "headline": "Fed holds rates steady", "id": 7001, "image": "", "related": "", "source": "Reuters", "summary": "Policy unchanged.", "url": "https://example.com/fed"},
+ {"category": "top news", "datetime": 1759933900, "headline": "Fed holds rates steady (dup)", "id": 7002, "image": "", "related": "", "source": "Reuters", "summary": "Dup.", "url": "https://example.com/fed"},
+ {"category": "top news", "datetime": 0, "headline": "Undated item", "id": 7003, "image": "", "related": "", "source": "AP", "summary": "", "url": "https://example.com/undated"},
+ {"category": "top news", "datetime": 1759933000, "headline": "", "id": 7004, "source": "AP", "summary": "x", "url": "https://example.com/notitle"}
+]
