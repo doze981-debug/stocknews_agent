@@ -23,6 +23,7 @@ members = ["libs/*", "providers/*", "services/*"]
 
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
+newsagent-common = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
