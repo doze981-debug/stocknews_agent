@@ -27,11 +27,11 @@ def raw(aid="a1", topics=("t1",), ingested=T, **kw) -> RawArticle:
     )
 
 
-def enriched(r: RawArticle, version="v1", at=T, relevance=None, cluster="c1", canonical=True):
+def enriched(r: RawArticle, version="v1", at=T, relevance=None):
     return EnrichedArticle(
         raw=r,
-        cluster_id=cluster,
-        is_canonical=canonical,
+        cluster_id="c1",
+        is_canonical=True,
         lang="en",
         body_text="body",
         entities=[Entity(type="ticker", value="AAPL", confidence=0.9)],
@@ -56,8 +56,8 @@ async def test_insert_article_idempotent(conn):
 async def test_second_topic_adds_link(conn):
     await repo.insert_article(conn, raw(topics=("t1",)))
     assert await repo.insert_article(conn, raw(topics=("t1", "t2"))) is False
-    await repo.add_article_topic(conn, "a1", "t3")
-    await repo.add_article_topic(conn, "a1", "t3")
+    await repo.add_article_topic(conn, "a1", "t3", T)
+    await repo.add_article_topic(conn, "a1", "t3", T + timedelta(hours=1))
     assert await count(conn, "article_topics") == 3
     [view] = await repo.query_articles(conn, as_of=T + timedelta(days=1))
     assert sorted(view.topic_ids) == ["t1", "t2", "t3"]
@@ -113,7 +113,7 @@ async def test_canonical_only_and_min_relevance(conn):
     for r in (a, b, c):
         await repo.insert_article(conn, r)
     await repo.insert_enrichment(conn, enriched(a, relevance={"t1": 0.9}))
-    await repo.insert_enrichment(conn, enriched(b, relevance={"t1": 0.3}, canonical=False))
+    await repo.insert_enrichment(conn, enriched(b, relevance={"t1": 0.3}))
     await repo.insert_cluster(conn, "a1", "c1", True, T)
     await repo.insert_cluster(conn, "a2", "c1", False, T)
     await repo.insert_cluster(conn, "a2", "cX", True, T)  # ON CONFLICT DO NOTHING
@@ -178,3 +178,44 @@ async def test_migration_downgrade_upgrade(pg_url, engine):
         await asyncio.to_thread(_alembic, "upgrade", "head")
     async with engine.connect() as c:
         assert (await c.execute(text("select count(*) from articles"))).scalar_one() == 0
+
+
+async def test_future_topic_link_invisible(conn):
+    await repo.insert_article(conn, raw(topics=("t1",)))
+    await repo.add_article_topic(conn, "a1", "t2", T + timedelta(minutes=10))
+    [v] = await repo.query_articles(conn, as_of=T)
+    assert v.topic_ids == ["t1"]
+    assert await repo.query_articles(conn, as_of=T, topic_ids=["t2"]) == []
+    [v] = await repo.query_articles(conn, as_of=T + timedelta(minutes=20), topic_ids=["t2"])
+    assert v.topic_ids == ["t1", "t2"]
+
+
+async def test_earliest_topic_link_kept(conn):
+    await repo.insert_article(conn, raw(topics=("t1",)))
+    await repo.add_article_topic(conn, "a1", "t1", T + timedelta(hours=5))  # later: ignored
+    assert len(await repo.query_articles(conn, as_of=T, topic_ids=["t1"])) == 1
+    await repo.add_article_topic(conn, "a1", "t9", T + timedelta(hours=5))
+    await repo.add_article_topic(conn, "a1", "t9", T + timedelta(hours=1))  # earlier arrives last
+    assert len(await repo.query_articles(conn, as_of=T + timedelta(hours=2), topic_ids=["t9"])) == 1
+
+
+async def test_cluster_sizes_as_of(conn):
+    await repo.insert_cluster(conn, "a1", "c1", True, T)
+    await repo.insert_cluster(conn, "a2", "c1", False, T + timedelta(minutes=10))
+    assert await repo.cluster_sizes(conn, ["c1"], as_of=T) == {"c1": 1}
+    assert await repo.cluster_sizes(conn, ["c1"], as_of=T + timedelta(minutes=10)) == {"c1": 2}
+    assert await repo.cluster_sizes(conn, ["c1"]) == {"c1": 2}
+
+
+async def test_min_relevance_ignores_future_enrichment(conn):
+    r = raw()
+    await repo.insert_article(conn, r)
+    await repo.insert_enrichment(
+        conn, enriched(r, at=T + timedelta(minutes=10), relevance={"t1": 0.9})
+    )
+    assert await repo.query_articles(conn, as_of=T, min_relevance=("t1", 0.5)) == []
+
+
+async def test_empty_topic_ids_returns_nothing(conn):
+    await repo.insert_article(conn, raw())
+    assert await repo.query_articles(conn, as_of=T, topic_ids=[]) == []

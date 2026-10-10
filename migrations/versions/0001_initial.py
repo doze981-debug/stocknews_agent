@@ -35,6 +35,7 @@ def upgrade() -> None:
         "article_topics",
         sa.Column("article_id", sa.Text, nullable=False),
         sa.Column("topic_id", sa.Text, nullable=False),
+        sa.Column("linked_at", TS, nullable=False),
         sa.PrimaryKeyConstraint("article_id", "topic_id"),
     )
     op.create_index("ix_article_topics_topic_id", "article_topics", ["topic_id"])

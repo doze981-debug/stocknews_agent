@@ -36,6 +36,7 @@ article_topics = Table(
     metadata,
     Column("article_id", Text, nullable=False),
     Column("topic_id", Text, nullable=False),
+    Column("linked_at", _Ts, nullable=False),  # point-in-time visibility of the link
     PrimaryKeyConstraint("article_id", "topic_id"),
     Index("ix_article_topics_topic_id", "topic_id"),
 )

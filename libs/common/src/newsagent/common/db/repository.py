@@ -48,6 +48,17 @@ class ArticleView(BaseModel):
     sentiment: float | None
 
 
+def _link_stmt(links: list[tuple[str, str, datetime]]):
+    """Upsert topic links; on conflict the EARLIEST linked_at wins (order-independent)."""
+    ins = pg_insert(article_topics).values(
+        [{"article_id": a, "topic_id": t, "linked_at": ts} for a, t, ts in links]
+    )
+    return ins.on_conflict_do_update(
+        index_elements=["article_id", "topic_id"],
+        set_={"linked_at": func.least(article_topics.c.linked_at, ins.excluded.linked_at)},
+    )
+
+
 async def insert_article(conn: AsyncConnection, raw: RawArticle) -> bool:
     """Insert the article and its topic links. True only if the articles row is new."""
     stmt = (
@@ -69,19 +80,17 @@ async def insert_article(conn: AsyncConnection, raw: RawArticle) -> bool:
     inserted = (await conn.execute(stmt)).first() is not None
     if raw.topic_ids:
         await conn.execute(
-            pg_insert(article_topics)
-            .values([{"article_id": raw.article_id, "topic_id": t} for t in raw.topic_ids])
-            .on_conflict_do_nothing()
+            _link_stmt([(raw.article_id, t, raw.ingested_at) for t in raw.topic_ids])
         )
     return inserted
 
 
-async def add_article_topic(conn: AsyncConnection, article_id: str, topic_id: str) -> None:
-    await conn.execute(
-        pg_insert(article_topics)
-        .values(article_id=article_id, topic_id=topic_id)
-        .on_conflict_do_nothing()
-    )
+async def add_article_topic(
+    conn: AsyncConnection, article_id: str, topic_id: str, linked_at: datetime
+) -> None:
+    """Link a topic; the earliest link wins (earliest linked_at wins)."""
+    _require_aware("linked_at", linked_at)
+    await conn.execute(_link_stmt([(article_id, topic_id, linked_at)]))
 
 
 async def insert_cluster(
@@ -113,7 +122,7 @@ async def insert_enrichment(conn: AsyncConnection, e: EnrichedArticle) -> bool:
             enriched_at=e.enriched_at,
             lang=e.lang,
             body_text=e.body_text,
-            entities=[x.model_dump(mode="json", exclude={"schema_version"}) for x in e.entities],
+            entities=[x.model_dump(mode="json") for x in e.entities],
             relevance=dict(e.relevance),
             sentiment=e.sentiment,
         )
@@ -230,7 +239,10 @@ async def query_articles(
                 cast(literal_column("'{}'"), ARRAY(SaText)),
             )
         )
-        .where(article_topics.c.article_id == articles.c.article_id)
+        .where(
+            article_topics.c.article_id == articles.c.article_id,
+            article_topics.c.linked_at <= as_of,
+        )
         .scalar_subquery()
     )
 
@@ -268,10 +280,13 @@ async def query_articles(
         stmt = stmt.where(articles.c.ingested_at >= since)
     if until is not None:
         stmt = stmt.where(articles.c.ingested_at <= until)
-    if topic_ids:
+    if topic_ids is not None:
+        if not topic_ids:
+            return []
         stmt = stmt.where(
             exists().where(
                 article_topics.c.article_id == articles.c.article_id,
+                article_topics.c.linked_at <= as_of,
                 article_topics.c.topic_id.in_(topic_ids),
             )
         )
@@ -285,12 +300,17 @@ async def query_articles(
     return [ArticleView.model_validate(dict(r)) for r in rows]
 
 
-async def cluster_sizes(conn: AsyncConnection, cluster_ids: list[str]) -> dict[str, int]:
+async def cluster_sizes(
+    conn: AsyncConnection, cluster_ids: list[str], as_of: datetime | None = None
+) -> dict[str, int]:
+    """Cluster member counts using only rows with first_seen_at <= as_of (default now)."""
+    _require_aware("as_of", as_of)
     if not cluster_ids:
         return {}
+    as_of = as_of or utcnow()
     stmt = (
         select(clusters.c.cluster_id, func.count())
-        .where(clusters.c.cluster_id.in_(cluster_ids))
+        .where(clusters.c.cluster_id.in_(cluster_ids), clusters.c.first_seen_at <= as_of)
         .group_by(clusters.c.cluster_id)
     )
     return {cid: n for cid, n in (await conn.execute(stmt)).all()}

@@ -52,11 +52,16 @@ def pg_url() -> Iterator[str]:
         container = PostgresContainer("postgres:16-alpine", driver="asyncpg")
         container.start()
         url = container.get_connection_url()
+    previous = os.environ.get("DATABASE_URL")
     try:
         os.environ["DATABASE_URL"] = url
         _alembic("upgrade", "head")
         yield url
     finally:
+        if previous is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = previous
         if container is not None:
             container.stop()
 
