@@ -5,6 +5,15 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 import pytest_asyncio
+import structlog
+
+
+@pytest.fixture(autouse=True)
+def _reset_structlog():
+    """Keep structlog configuration and bound context from leaking between tests."""
+    yield
+    structlog.reset_defaults()
+    structlog.contextvars.clear_contextvars()
 
 
 @pytest.fixture(scope="session")

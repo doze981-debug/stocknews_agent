@@ -3,7 +3,6 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-import structlog
 from newsagent.contracts.config import TopicConfig
 from newsagent.plugins import http as http_mod
 from newsagent.plugins.provider import ProviderError
@@ -15,8 +14,6 @@ FIX = Path(__file__).parent / "fixtures"
 
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
-    # Other test modules configure structlog to write to a (later closed) captured stdout.
-    structlog.reset_defaults()
     monkeypatch.setattr(http_mod, "_wait", wait_none())
 
 
