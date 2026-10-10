@@ -3,7 +3,7 @@ name = "newsagent-contracts"
 version = "0.1.0"
 description = "Event contracts and stream names for the newsagent pipeline"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7", "pyyaml", "apscheduler>=3.10,<4"]
+dependencies = ["pydantic>=2.7", "pyyaml", "apscheduler>=3.10,<4", "redis>=5", "structlog"]
 
 [build-system]
 requires = ["hatchling"]

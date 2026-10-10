@@ -703,6 +703,8 @@ dependencies = [
     { name = "apscheduler" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "redis" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
@@ -710,6 +712,8 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.10,<4" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyyaml" },
+    { name = "redis", specifier = ">=5" },
+    { name = "structlog" },
 ]
 
 [[package]]
