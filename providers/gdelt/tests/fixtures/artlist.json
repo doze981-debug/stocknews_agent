@@ -1,0 +1,7 @@
+{"articles": [
+ {"url": "https://www.reuters.example/fed-holds", "url_mobile": "", "title": "Fed holds rates steady amid inflation worries", "seendate": "20251008T143000Z", "socialimage": "https://img.example/1.jpg", "domain": "reuters.example", "language": "English", "sourcecountry": "United States"},
+ {"url": "https://www.ilsole.example/bce-tassi", "title": "BCE, tassi invariati", "seendate": "20251008T120500Z", "domain": "ilsole.example", "language": "Italian", "sourcecountry": "Italy"},
+ {"url": "https://bad.example/baddate", "title": "Weird date", "seendate": "yesterday", "domain": "bad.example", "language": "English", "sourcecountry": "United States"},
+ {"url": "https://bad.example/notitle", "seendate": "20251008T120500Z"},
+ {"title": "No url", "seendate": "20251008T120500Z"}
+]}
