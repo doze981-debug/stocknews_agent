@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Messy</title><link>https://example.com</link><description>d</description>
+<item><title>Good one</title><link>https://example.com/g1</link><pubDate>not a date at all</pubDate></item>
+<item><title>No link here</title><description>skipped</description></item>
+<item><title>   </title><link>https://example.com/empty-title</link></item>
+<item><link>https://example.com/no-title</link></item>
+<item><title>Good two</title><link>https://example.com/g2</link><pubDate>Wed, 08 Oct 2025 14:30:00 GMT</pubDate></item>
+</channel></rss>

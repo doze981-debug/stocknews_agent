@@ -25,6 +25,9 @@ members = ["libs/*", "providers/*", "services/*"]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
 newsagent-plugins = { workspace = true }
+newsagent-provider-rss = { workspace = true }
+newsagent-provider-gdelt = { workspace = true }
+newsagent-provider-finnhub = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
