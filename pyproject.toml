@@ -29,6 +29,7 @@ newsagent-provider-rss = { workspace = true }
 newsagent-provider-gdelt = { workspace = true }
 newsagent-provider-finnhub = { workspace = true }
 newsagent-ingestor = { workspace = true }
+newsagent-scheduler = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

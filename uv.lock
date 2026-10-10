@@ -11,6 +11,7 @@ members = [
     "newsagent-provider-finnhub",
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
+    "newsagent-scheduler",
     "newsagent-workspace",
 ]
 
@@ -1177,6 +1178,29 @@ requires-dist = [
     { name = "newsagent-common", editable = "libs/common" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-scheduler"
+version = "0.1.0"
+source = { editable = "services/scheduler" }
+dependencies = [
+    { name = "apscheduler" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "redis" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "apscheduler", specifier = ">=3.10,<4" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "redis" },
     { name = "structlog" },
 ]
 
