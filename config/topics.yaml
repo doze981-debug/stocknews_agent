@@ -1,0 +1,36 @@
+# Topic configuration: topics are pure data, no service contains domain logic.
+defaults:
+  languages: [en, it]
+  schedule: "*/15 * * * *"
+  alert_threshold: 0.85
+  alerts_per_hour: 5
+  digest_min_relevance: 0.5   # minimum relevance for digest inclusion
+
+# Global per-provider token-bucket limits.
+# TODO: verificare contro i limiti documentati del provider
+provider_limits:
+  rss: { rate_per_minute: 120, burst: 10 }
+  gdelt: { rate_per_minute: 12, burst: 1 }
+  finnhub: { rate_per_minute: 50, burst: 5 }
+
+tenants:
+  - id: me
+    alert_channels: [telegram:me]
+    digest: { cron: "0 7 * * *", tz: Europe/Rome, channels: [email:me] }
+
+topics:
+  - id: fed-rates
+    tenant: me
+    description: "Politica monetaria Fed e tassi USA"   # used in the relevance prompt
+    priority: high                                      # high | normal: used by the LLM budget
+    trusted_domains: [federalreserve.gov]
+    queries: ["Federal Reserve", "FOMC", "Powell"]
+    keywords_must_any: ["fed", "fomc", "rate", "tassi"]
+    entities: [SPY, TLT]
+    providers:
+      rss:
+        feeds:
+          - https://www.federalreserve.gov/feeds/press_all.xml
+          - http://rsshub:1200/reuters/world/us
+      gdelt: { timespan: "1h" }
+      finnhub: { category: general }
