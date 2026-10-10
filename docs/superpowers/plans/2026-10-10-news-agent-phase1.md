@@ -24,7 +24,7 @@
 - HTTP verso provider: retry tenacity backoff esponenziale + jitter, max **4** tentativi; circuit breaker **5** errori consecutivi → pausa **600 s**; full-text timeout **15 s**.
 - Ogni servizio espone su porta **8080**: `/health`, `/ready`, `/metrics`.
 - Log JSON structlog con campi `service`, `trace_id`, `article_id` quando disponibile.
-- Test senza rete: fixture registrate (respx). Test `@pytest.mark.integration` richiedono Docker (testcontainers).
+- Test senza rete: fixture registrate (respx). Test `@pytest.mark.integration` usano Redis/Postgres reali: se sono impostate `TEST_REDIS_URL` / `TEST_DATABASE_URL` le fixture usano quelle istanze (servizi nativi), altrimenti avviano testcontainers (serve Docker).
 - **Dopo ogni modifica al codice che tocca un servizio, rebuild dell'immagine** (`docker compose -f deploy/compose.yml build`) prima di considerare concluso il task che introduce o modifica il Dockerfile/compose (Task 20 in poi).
 - Commit in Conventional Commits, in inglese.
 
@@ -263,7 +263,7 @@ async def test_metrics_exposes_counters()         # "articles_fetched_total" in 
   def install_signal_handlers(stop: asyncio.Event) -> None   # SIGTERM, SIGINT
   ```
   Regole: handler ok → `ack` + `MESSAGES_PROCESSED{result="ok"}`. Eccezione → log con stacktrace, **nessun ack** (il messaggio resta pending). Messaggio reclamato con `attempts > max_attempts` → `dead_letter` senza chiamare l'handler. `ValidationError` del payload → `dead_letter` subito (poison message, riprovare non serve). `run_consumer` alterna `read` a `reclaim` ogni `reclaim_every_s`, aggiorna `CONSUMER_LAG` e, su `stop`, finisce il batch in corso ed esce.
-- Produces (`conftest.py` root): fixture session-scoped `redis_url` (testcontainers `RedisContainer("redis:7-alpine")`) e `pg_url` (`PostgresContainer("postgres:16-alpine")` + `alembic upgrade head`, aggiunto nel Task 7). Ogni test riceve un DB/Redis pulito (`FLUSHDB`; `TRUNCATE` delle tabelle).
+- Produces (`conftest.py` root): fixture session-scoped `redis_url` (`TEST_REDIS_URL` se impostata, altrimenti testcontainers `RedisContainer("redis:7-alpine")`) e `pg_url` (`TEST_DATABASE_URL` se impostata, altrimenti `PostgresContainer("postgres:16-alpine")`; + `alembic upgrade head`, aggiunto nel Task 7). Ogni test riceve un DB/Redis pulito (`FLUSHDB`; `TRUNCATE` delle tabelle).
 
 - [ ] **Step 1: Scrivi i test falliti (integration)**
 
@@ -759,6 +759,8 @@ async def test_no_summary_when_budget_exhausted()
 ---
 
 ## Note di esecuzione
+
+- **Ambiente scelto:** sviluppo nel workspace cloud, sincronizzazione su `D:\newscraper` via `git bundle` dopo ogni task. Nel cloud i registry di container sono bloccati dalla policy di rete: i test `integration` girano su Redis 7 e Postgres 16 nativi (via `TEST_REDIS_URL` / `TEST_DATABASE_URL`). La **build Docker e l'E2E (Task 20 Step 1-3, Task 21 Step 3) vanno eseguiti su Docker Desktop di Windows o sul VPS**: il task è concluso solo quando l'utente ha confermato build e `healthy`.
 
 - La VM locale collegata (`D:\newscraper`) ha `uv` ma **non Docker**. I Task 1-5 e 8-15 (unit) girano lì. I test `integration` (Task 6, 7, 16-19) e i Task 20-21 richiedono Docker: vanno eseguiti su Docker Desktop di Windows o sul VPS. In alternativa si può sviluppare nel workspace cloud e sincronizzare. La scelta va fatta all'avvio dell'esecuzione.
 - Dopo il Task 20, ogni task successivo che modifica codice termina con `docker compose -f deploy/compose.yml build && up -d` e la verifica `healthy`.
