@@ -99,6 +99,7 @@ Pydantic v2 · redis-py (asyncio) · SQLAlchemy 2 + asyncpg · Alembic · httpx 
 |---|---|---|---|
 | `news.jobs` | scheduler, api | `ingestor` | `FetchJob {topic_id, provider, params}` |
 | `news.raw` | ingestor | `enricher` | `RawArticle` |
+| `news.links` | ingestor | `store` | `TopicLink {article_id, topic_id, linked_at}`: articolo già visto che arriva da un nuovo topic; non viene ripubblicato su `news.raw` (evita una seconda chiamata LLM), `store` inserisce solo la riga in `article_topics` (§8.1) |
 | `news.enriched` | enricher | `store` | `EnrichedArticle` (+ RawArticle embedded) |
 | `news.alerts` | enricher | `sink-alert` | `AlertCandidate` |
 | `news.dlq` | tutti | — (ispezione via api) | `DeadLetter {stream, payload, error, attempts}` |
@@ -138,7 +139,7 @@ newscraper/
     common/                   # logging, metriche, settings, db session, retry helpers
   services/
     scheduler/  ingestor/  enricher/  store/  api/  sink_digest/  sink_alert/
-      (ognuno: src/, tests/, Dockerfile)
+      (ognuno: src/, tests/; nessun Dockerfile per servizio)
   providers/
     rss/  gdelt/  finnhub/    # package plugin, registrati via entry point "newsagent.providers"
   migrations/                 # Alembic
@@ -146,6 +147,7 @@ newscraper/
     topics.yaml
     prompts/                  # prompt enrichment/digest versionati (enrich_v1.md, ...)
   deploy/
+    Dockerfile                # unico, multi-stage, per tutti i servizi
     compose.yml
     compose.prod.yml
     .env.example
@@ -155,7 +157,7 @@ newscraper/
   docs/superpowers/specs/
 ```
 
-Un'unica immagine base Python multi-stage; ogni servizio ha il proprio entrypoint (stessa immagine, comando diverso) per ridurre build e storage.
+Un solo `deploy/Dockerfile` (immagine unica Python multi-stage); ogni servizio ha il proprio entrypoint (stessa immagine, comando diverso) per ridurre build e storage.
 
 ---
 
@@ -170,6 +172,12 @@ defaults:
   schedule: "*/15 * * * *"
   alert_threshold: 0.85
   alerts_per_hour: 5
+  digest_min_relevance: 0.5   # soglia minima di rilevanza per l'inclusione nel digest
+
+# limiti per provider (token-bucket, §10), globali
+provider_limits:
+  gdelt: { rate_per_min: 30 }
+  finnhub: { rate_per_min: 60 }
 
 tenants:
   - id: me
@@ -181,6 +189,7 @@ topics:
     tenant: me
     description: "Politica monetaria Fed e tassi USA"   # usato nel prompt di rilevanza
     priority: high                                      # high | normal: usato dal budget LLM (§10)
+    trusted_domains: [federalreserve.gov]               # fonti che rendono il topic candidato anche con keyword_score = 0
     queries: ["Federal Reserve", "FOMC", "Powell"]
     keywords_must_any: ["fed", "fomc", "rate", "tassi"]
     entities: [SPY, TLT]
@@ -280,7 +289,7 @@ L'`api` espone `as_of` su `/articles` per applicare la stessa regola.
 
 ## 8. Dedup e clustering
 
-1. **Esatta:** `article_id = sha256(canonical_url)`. Prima barriera in `ingestor` (Redis `SET NX` TTL 7 giorni) per non saturare il bus; barriera finale in Postgres (PK + `ON CONFLICT DO NOTHING`). Se lo stesso articolo arriva da un altro topic, si aggiunge solo la riga in `article_topics`.
+1. **Esatta:** `article_id = sha256(canonical_url)`. Prima barriera in `ingestor` (Redis `SET NX` TTL 7 giorni) per non saturare il bus; barriera finale in Postgres (PK + `ON CONFLICT DO NOTHING`). Se lo stesso articolo arriva da un altro topic, l'ingestor non lo ripubblica ma emette solo un `TopicLink` su `news.links`; `store` aggiunge la riga in `article_topics`.
 2. **Near-dup** (stessa notizia, fonti diverse): SimHash 64 bit su titolo normalizzato (lowercase, senza punteggiatura/stopword, shingle di 3 token); confronto con gli SimHash delle ultime 48 h (indice in Redis a bande LSH, 4×16 bit); match se distanza di Hamming ≤ 3. Nessuno scarto: si assegna `cluster_id`; `is_canonical = true` solo per il primo ingestito.
    - La soglia 3 è il default iniziale; va tarata sul golden set (target precisione ≥ 0.90).
 3. Il trading usa solo i canonici (primo arrivo = segnale); il digest mostra "N fonti" per cluster.
@@ -295,7 +304,7 @@ Pipeline nell'`enricher` per ogni `RawArticle`:
 2. Language detection.
 3. Clustering near-dup (§8).
 4. **Prefiltro deterministico:** `keyword_score` = match di `keywords_must_any`/`queries`/`entities` su titolo+testo. Se 0 per tutti i topic e la fonte non è whitelisted ⇒ niente LLM, `relevance = 0`, `enrichment_version = "none"`.
-5. **LLM** (LiteLLM, output JSON validato con Pydantic; prompt versionato in `config/prompts/`): entità, rilevanza per ciascun topic (dato `description`), sentiment. Temperatura 0.
+5. **LLM** (LiteLLM, output JSON validato con Pydantic; prompt versionato in `config/prompts/`): entità, rilevanza per i **topic candidati** (dato `description`), sentiment. Temperatura 0. Topic candidati = {topic con `keyword_score > 0`} ∪ {topic con `source_domain` in `trusted_domains`}; agli altri topic la rilevanza è 0.
 6. Se `max(relevance) ≥ alert_threshold` e `is_canonical` ⇒ pubblica `AlertCandidate`.
 
 ---

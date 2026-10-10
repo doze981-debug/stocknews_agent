@@ -1,0 +1,44 @@
+[project]
+name = "newsagent-workspace"
+version = "0.0.0"
+description = "News ingestion monorepo (virtual workspace root)"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "respx",
+    "fakeredis",
+    "testcontainers[postgres,redis]",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["libs/*", "providers/*", "services/*"]
+
+[tool.uv.sources]
+newsagent-contracts = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: uses real Redis/Postgres (TEST_REDIS_URL / TEST_DATABASE_URL or testcontainers)",
+    "e2e: end-to-end tests against the full compose stack",
+]
+testpaths = [
+    "libs/*/tests",
+    "providers/*/tests",
+    "services/*/tests",
+    "scripts/tests",
+    "tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
