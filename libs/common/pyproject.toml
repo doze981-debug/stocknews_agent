@@ -12,6 +12,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2",
     "asyncpg",
     "alembic",
+    "redis>=5",
 ]
 
 [build-system]

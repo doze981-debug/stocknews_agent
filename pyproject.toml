@@ -10,7 +10,7 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "respx",
-    "fakeredis",
+    "fakeredis[lua]",
     "testcontainers[postgres,redis]",
     "ruff",
 ]
@@ -24,6 +24,7 @@ members = ["libs/*", "providers/*", "services/*"]
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
+newsagent-plugins = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
