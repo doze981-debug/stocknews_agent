@@ -98,41 +98,48 @@ class Ingestor:
         ARTICLES_FETCHED.labels(job.provider).inc(len(items))
 
     async def _process_item(self, job: FetchJob, item: ProviderItem) -> None:
-        title = item.title.strip()
-        if not title:
-            return
+        # Build and validate everything before touching Redis: a bad item must not mark
+        # the article as seen.
         try:
+            title = item.title.strip()
+            if not title:
+                return
             canonical = canonicalize_url(item.url)
-            domain = source_domain(canonical)
-        except ValueError:
-            log.info("bad_url_skipped", url=item.url, provider=job.provider)
+            article_id = article_id_for(canonical)
+            now = self._clock()
+            raw = RawArticle(
+                article_id=article_id,
+                topic_ids=[job.topic_id],
+                provider=job.provider,
+                source_domain=source_domain(canonical),
+                url=canonical,
+                title=title,
+                summary=item.summary,
+                published_at=item.published_at,
+                ingested_at=now,
+                provider_payload=item.payload,
+            )
+            link = TopicLink(article_id=article_id, topic_id=job.topic_id, linked_at=now)
+        except ValueError as exc:  # includes pydantic ValidationError
+            log.info("item_skipped", url=item.url, provider=job.provider, error=str(exc))
             return
-        article_id = article_id_for(canonical)
 
         key = f"seen:{article_id}"
-        added = await self._redis.sadd(key, job.topic_id)
-        await self._redis.expire(key, SEEN_TTL_S)
+        # One MULTI/EXEC so concurrent handlers see consistent SADD/SCARD results.
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.sadd(key, job.topic_id)
+            pipe.expire(key, SEEN_TTL_S, nx=True)  # fixed 7-day window from first sighting
+            pipe.scard(key)
+            added, _, size = await pipe.execute()
         if not added:
             DEDUP_EXACT.inc()
             return
-        if await self._redis.scard(key) == 1:
-            await self._bus.publish(
-                RAW,
-                RawArticle(
-                    article_id=article_id,
-                    topic_ids=[job.topic_id],
-                    provider=job.provider,
-                    source_domain=domain,
-                    url=canonical,
-                    title=title,
-                    summary=item.summary,
-                    published_at=item.published_at,
-                    ingested_at=self._clock(),
-                    provider_payload=item.payload,
-                ),
-            )
-        else:
-            await self._bus.publish(
-                LINKS,
-                TopicLink(article_id=article_id, topic_id=job.topic_id, linked_at=self._clock()),
-            )
+        try:
+            await self._bus.publish(RAW if size == 1 else LINKS, raw if size == 1 else link)
+        except Exception:
+            # Undo the "seen" mark so the redelivered job publishes the article again.
+            try:
+                await self._redis.srem(key, job.topic_id)
+            except Exception:
+                log.exception("seen_rollback_failed", article_id=article_id)
+            raise
