@@ -1,0 +1,20 @@
+"""Prometheus metrics shared by all services."""
+
+from prometheus_client import Counter, Gauge, Histogram
+
+ARTICLES_FETCHED = Counter("articles_fetched", "Articles fetched from providers", ["provider"])
+PROVIDER_ERRORS = Counter("provider_errors", "Provider fetch errors", ["provider"])
+CIRCUIT_OPEN = Gauge("circuit_open", "1 if the provider circuit breaker is open", ["provider"])
+CONSUMER_LAG = Gauge("consumer_lag", "Pending messages per stream/group", ["stream", "group"])
+DLQ_DEPTH = Gauge("dlq_depth", "Messages in the dead-letter stream")
+ENRICH_LATENCY_S = Histogram(
+    "enrich_latency_s",
+    "Seconds from ingestion to enrichment",
+    buckets=(5, 15, 30, 60, 120, 300, 600, 1800),
+)
+LLM_COST_USD_TODAY = Gauge("llm_cost_usd_today", "LLM spend today (UTC) in USD")
+DEDUP_EXACT = Counter("dedup_exact", "Exact duplicates dropped")
+DEDUP_NEAR = Counter("dedup_near", "Near duplicates detected")
+MESSAGES_PROCESSED = Counter(
+    "messages_processed", "Stream messages processed", ["stream", "result"]
+)

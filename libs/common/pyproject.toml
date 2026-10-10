@@ -3,7 +3,13 @@ name = "newsagent-common"
 version = "0.1.0"
 description = "Shared utilities for the newsagent pipeline"
 requires-python = ">=3.12"
-dependencies = ["newsagent-contracts"]
+dependencies = [
+    "newsagent-contracts",
+    "pydantic-settings",
+    "structlog",
+    "prometheus-client",
+    "aiohttp",
+]
 
 [build-system]
 requires = ["hatchling"]

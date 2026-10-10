@@ -1,0 +1,54 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from newsagent.common.settings import Settings, get_settings, utcnow
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # no stray .env
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def test_defaults():
+    s = Settings()
+    assert s.env == "dev"
+    assert s.health_port == 8080
+    assert s.llm_daily_budget_usd == 2.0
+    assert s.llm_fallback_model is None
+    assert s.llm_mock_response is None
+    assert s.topics_path == Path("config/topics.yaml")
+    assert s.telegram_chats == {}
+    assert s.smtp_port == 587
+
+
+def test_settings_from_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHATS", '{"me":"123"}')
+    monkeypatch.setenv("EMAIL_RECIPIENTS", json.dumps({"a": "a@x.io"}))
+    monkeypatch.setenv("REDIS_URL", "redis://r:1/2")
+    monkeypatch.setenv("HEALTH_PORT", "9090")
+    monkeypatch.setenv("ENV", "prod")
+    s = Settings()
+    assert s.telegram_chats == {"me": "123"}
+    assert s.email_recipients == {"a": "a@x.io"}
+    assert s.redis_url == "redis://r:1/2"
+    assert s.health_port == 9090
+    assert s.env == "prod"
+
+
+def test_get_settings_cached(monkeypatch):
+    assert get_settings() is get_settings()
+    monkeypatch.setenv("SERVICE_NAME", "x")
+    assert get_settings().service_name == "newsagent"
+    get_settings.cache_clear()
+    assert get_settings().service_name == "x"
+
+
+def test_utcnow_aware():
+    n = utcnow()
+    assert n.tzinfo is not None and n.utcoffset() == timedelta(0)
+    assert abs(datetime.now(UTC) - n) < timedelta(seconds=5)
