@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 members = [
     "newsagent-common",
     "newsagent-contracts",
+    "newsagent-ingestor",
     "newsagent-plugins",
     "newsagent-provider-finnhub",
     "newsagent-provider-gdelt",
@@ -1071,6 +1072,29 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyyaml" },
     { name = "redis", specifier = ">=5" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-ingestor"
+version = "0.1.0"
+source = { editable = "services/ingestor" }
+dependencies = [
+    { name = "httpx" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "redis" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "redis" },
     { name = "structlog" },
 ]
 
