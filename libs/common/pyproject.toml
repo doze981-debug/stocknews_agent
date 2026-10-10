@@ -9,6 +9,9 @@ dependencies = [
     "structlog",
     "prometheus-client",
     "aiohttp",
+    "sqlalchemy[asyncio]>=2",
+    "asyncpg",
+    "alembic",
 ]
 
 [build-system]

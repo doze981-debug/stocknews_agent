@@ -177,11 +177,12 @@ def test_very_long_url(): # url di 5000 caratteri -> non solleva
 
 ```python
 # algoritmo (non determinato dalle firme)
-shingles = [" ".join(toks[i:i+3]) for i in range(len(toks)-2)] or toks
-v = [0]*64
+shingles = [" ".join(toks[i : i + 3]) for i in range(len(toks) - 2)] or toks
+v = [0] * 64
 for s in shingles:
     x = int.from_bytes(blake2b(s.encode(), digest_size=8).digest(), "big")
-    for i in range(64): v[i] += 1 if (x >> i) & 1 else -1
+    for i in range(64):
+        v[i] += 1 if (x >> i) & 1 else -1
 return sum(1 << i for i in range(64) if v[i] > 0)
 ```
 

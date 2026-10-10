@@ -1,4 +1,4 @@
-"""Root fixtures for integration tests (real Redis; Postgres fixture arrives with Task 7)."""
+"""Root fixtures for integration tests (real Redis and Postgres)."""
 
 import os
 from collections.abc import AsyncIterator, Iterator
@@ -39,3 +39,61 @@ async def bus(redis):
     from newsagent.contracts.bus import RedisStreamsBus
 
     return RedisStreamsBus(redis)
+
+
+@pytest.fixture(scope="session")
+def pg_url() -> Iterator[str]:
+    """Async Postgres URL with the schema migrated to head (once per session)."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    container = None
+    if not url:
+        from testcontainers.postgres import PostgresContainer
+
+        container = PostgresContainer("postgres:16-alpine", driver="asyncpg")
+        container.start()
+        url = container.get_connection_url()
+    try:
+        os.environ["DATABASE_URL"] = url
+        _alembic("upgrade", "head")
+        yield url
+    finally:
+        if container is not None:
+            container.stop()
+
+
+def _alembic(action: str, revision: str) -> None:
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(Path(__file__).parent / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).parent / "migrations"))
+    getattr(command, action)(cfg, revision)
+
+
+@pytest_asyncio.fixture
+async def engine(pg_url: str):
+    from newsagent.common.db.engine import create_engine
+
+    eng = create_engine(pg_url)
+    try:
+        yield eng
+    finally:
+        await eng.dispose()
+
+
+@pytest_asyncio.fixture
+async def conn(engine) -> AsyncIterator["AsyncConnection"]:  # noqa: F821
+    """Connection on emptied tables, inside a transaction rolled back at teardown."""
+    from sqlalchemy import text
+
+    async with engine.connect() as c:
+        await c.execute(
+            text("TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries")
+        )
+        await c.commit()
+        try:
+            yield c
+        finally:
+            await c.rollback()
