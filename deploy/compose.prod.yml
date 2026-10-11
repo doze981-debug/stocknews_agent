@@ -40,10 +40,12 @@ services:
           memory: 512M
 
   redis:
+    # maxmemory < container limit: writes fail loudly (noeviction) instead of an OOM kill.
+    command: redis-server --appendonly yes --appendfsync everysec --maxmemory 400mb --maxmemory-policy noeviction
     deploy:
       resources:
         limits:
-          memory: 128M
+          memory: 512M
 
   backup:
     image: prodrigestivill/postgres-backup-local:16

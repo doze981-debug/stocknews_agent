@@ -10,6 +10,7 @@ from newsagent.common.logging import bind_context, clear_context
 from newsagent.common.metrics import CONSUMER_LAG, MESSAGES_PROCESSED
 from newsagent.contracts.bus import EventBus, Message
 from pydantic import ValidationError
+from redis.exceptions import ResponseError
 
 Handler = Callable[[dict], Awaitable[None]]
 
@@ -70,6 +71,14 @@ async def process_once(
     return len(msgs)
 
 
+async def _loop_error(stop: asyncio.Event, stream: str, group: str) -> None:
+    log.exception("consumer_loop_error", stream=stream, group=group)
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=1.0)
+    except TimeoutError:
+        pass
+
+
 async def run_consumer(
     bus: EventBus,
     stream: str,
@@ -109,12 +118,18 @@ async def run_consumer(
                 block_ms=_MAX_BLOCK_MS,
             )
             CONSUMER_LAG.labels(stream, group).set(await bus.lag(stream, group))
-        except Exception:
-            log.exception("consumer_loop_error", stream=stream, group=group)
+        except ResponseError as exc:
+            if "NOGROUP" not in str(exc):
+                await _loop_error(stop, stream, group)
+                continue
+            # Stream or group was deleted (FLUSHDB, manual cleanup, failover): recreate it.
+            log.warning("consumer_group_missing_recreating", stream=stream, group=group)
             try:
-                await asyncio.wait_for(stop.wait(), timeout=1.0)
-            except TimeoutError:
-                pass
+                await bus.ensure_group(stream, group)
+            except Exception:
+                await _loop_error(stop, stream, group)
+        except Exception:
+            await _loop_error(stop, stream, group)
 
 
 def install_signal_handlers(stop: asyncio.Event) -> None:

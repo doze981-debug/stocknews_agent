@@ -187,13 +187,15 @@ def create_app(
             await redis.xadd(
                 stream,
                 {DATA_FIELD: json.dumps(payload)},
-                maxlen=streams.MAXLEN,
+                maxlen=streams.maxlen_for(stream),
                 approximate=True,
             )
         except Exception as exc:
             log.exception("dlq_replay_publish_failed", message_id=message_id)
             try:  # best effort: put the entry back so it is not lost
-                await redis.xadd(streams.DLQ, fields, maxlen=streams.MAXLEN, approximate=True)
+                await redis.xadd(
+                    streams.DLQ, fields, maxlen=streams.maxlen_for(streams.DLQ), approximate=True
+                )
             except Exception:
                 log.exception("dlq_replay_restore_failed", message_id=message_id)
             raise HTTPException(status_code=503, detail="replay failed") from exc

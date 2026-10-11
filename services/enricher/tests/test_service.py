@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,10 +12,11 @@ from newsagent.contracts.events import AlertCandidate, EnrichedArticle, RawArtic
 from newsagent.contracts.streams import ALERTS, ENRICHED
 from newsagent.enricher.cluster import ClusterIndex
 from newsagent.enricher.llm import LlmEnricher
-from newsagent.enricher.service import REENRICH_QUEUE, EnricherService
+from newsagent.enricher.service import MAX_BODY_CHARS, REENRICH_QUEUE, EnricherService
 from pydantic import ValidationError
 
 NOW = datetime(2026, 10, 10, 12, 0, tzinfo=UTC)
+LONG_EN = "The central bank said that it will keep interest rates unchanged for the time being. " * 3
 LLM_OK = '{"entities":[],"relevance":{"fed":0.9,"other":0.9},"sentiment":0.1}'
 
 
@@ -48,7 +50,7 @@ def _topic(tid, kw, priority="normal", threshold=0.8) -> TopicConfig:
 
 @pytest.fixture
 def config() -> TopicsConfig:
-    tenant = TenantConfig.model_validate({"id": "x", "channels": []})
+    tenant = TenantConfig.model_validate({"id": "x", "alert_channels": []})
     return TopicsConfig(
         tenants=[tenant],
         topics=[_topic("fed", "fomc", "high"), _topic("other", "oilprice", threshold=0.95)],
@@ -163,8 +165,9 @@ async def test_llm_fail_queues_reenrich(bus, redis, config, http, prompt):
     (ev,) = bus.on(ENRICHED)
     assert ev.enrichment_version == "none"
     assert await redis.llen(REENRICH_QUEUE) == 1
-    queued = RawArticle.model_validate_json(await redis.lindex(REENRICH_QUEUE, 0))
-    assert queued.article_id == "a1"
+    queued = json.loads(await redis.lindex(REENRICH_QUEUE, 0))
+    assert queued["raw"]["article_id"] == "a1"
+    assert queued["lang"] == ev.lang
     assert bus.on(ALERTS) == []
 
 
@@ -231,6 +234,42 @@ async def test_reenrich_publishes_new_version(bus, redis, config, http, prompt):
     assert ev.cluster_id == cluster_before and ev.is_canonical is True
     assert ev.body_text is None
     assert len(bus.on(ALERTS)) == 1
+
+
+@respx.mock
+async def test_reenrich_keeps_lang_from_first_pass(bus, redis, config, http, prompt):
+    respx.get("https://example.com/a1").respond(404)
+    svc, _, _ = make(bus, redis, config, http, prompt, mock="not json")
+    await svc.handle_raw(raw(summary=LONG_EN).model_dump(mode="json"))
+    first_lang = bus.on(ENRICHED)[0].lang
+    assert first_lang == "en"
+    svc2, _, _ = make(bus, redis, config, http, prompt, mock=LLM_OK)
+    assert await svc2.process_reenrich() == 1
+    ev = bus.on(ENRICHED)[-1]
+    assert ev.lang == "en" and ev.body_text is None
+
+
+async def test_reenrich_accepts_legacy_bare_item(bus, redis, config, http, prompt):
+    svc, _, _ = make(bus, redis, config, http, prompt)
+    await redis.lpush(REENRICH_QUEUE, raw("old").model_dump_json())
+    assert await svc.process_reenrich() == 1
+    assert bus.on(ENRICHED)[0].lang is None
+
+
+@respx.mock
+async def test_body_text_capped_on_bus(bus, redis, config, http, prompt):
+    respx.get("https://example.com/a1").respond(
+        200,
+        headers={"content-type": "text/html"},
+        text="<html><body><article>"
+        + "".join(f"<p>The FOMC paragraph number {i} says things. </p>" for i in range(2000))
+        + "</article></body></html>",
+    )
+    svc, _, _ = make(bus, redis, config, http, prompt)
+    await svc.handle_raw(raw().model_dump(mode="json"))
+    (ev,) = bus.on(ENRICHED)
+    assert ev.body_text is not None
+    assert len(ev.body_text) == MAX_BODY_CHARS
 
 
 async def test_reenrich_failure_requeues_and_stops(bus, redis, config, http, prompt):

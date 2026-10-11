@@ -4,6 +4,7 @@ from typing import Any
 
 import structlog
 from newsagent.common.db import repository as repo
+from newsagent.common.logging import bind_context
 from newsagent.contracts.events import EnrichedArticle, TopicLink
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -17,6 +18,7 @@ class StoreService:
     async def handle_enriched(self, payload: dict[str, Any]) -> None:
         e = EnrichedArticle.model_validate(payload)
         raw = e.raw
+        bind_context(article_id=raw.article_id)
         async with self._engine.begin() as conn:
             await repo.insert_article(conn, raw)
             await repo.insert_cluster(
@@ -27,6 +29,7 @@ class StoreService:
 
     async def handle_link(self, payload: dict[str, Any]) -> None:
         link = TopicLink.model_validate(payload)
+        bind_context(article_id=link.article_id)
         async with self._engine.begin() as conn:
             await repo.add_article_topic(conn, link.article_id, link.topic_id, link.linked_at)
         log.info("link_stored", article_id=link.article_id, topic_id=link.topic_id)

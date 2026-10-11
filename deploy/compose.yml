@@ -2,11 +2,19 @@
 #   cp deploy/.env.example deploy/.env
 #   docker compose -f deploy/compose.yml up -d --build
 # Observability: add --profile observability.
+#
+# Config: ../config is mounted read-only at /app/config in every app service, so editing
+# config/topics.yaml (or prompts) on the host is what the containers see.
+# NOTE: topics.yaml changes require `docker compose restart` (the scheduler also reloads
+# on SIGHUP: `docker compose kill -s HUP scheduler`; other services read it at startup).
 
 x-app: &app
   image: newsagent:local
   env_file: .env
   restart: unless-stopped
+  stop_grace_period: 60s
+  volumes:
+    - &config-mount ../config:/app/config:ro
   depends_on: &app-deps
     migrate:
       condition: service_completed_successfully
@@ -66,7 +74,7 @@ services:
       dockerfile: deploy/Dockerfile
     command: python -m newsagent.api
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   scheduler:
     <<: *app
@@ -92,6 +100,7 @@ services:
     <<: *app
     command: python -m newsagent.sink_digest
     volumes:
+      - *config-mount
       - digests:/data/digests
 
   prometheus:

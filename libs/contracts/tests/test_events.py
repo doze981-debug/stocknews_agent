@@ -57,7 +57,9 @@ def test_stream_names():
     assert streams.ENRICHED == "news.enriched"
     assert streams.ALERTS == "news.alerts"
     assert streams.DLQ == "news.dlq"
-    assert streams.MAXLEN == 100_000
+    for name in (streams.JOBS, streams.RAW, streams.LINKS, streams.ENRICHED, streams.ALERTS):
+        assert streams.maxlen_for(name) == 10_000
+    assert streams.maxlen_for(streams.DLQ) == 100_000
 
 
 def test_raw_article_roundtrip():

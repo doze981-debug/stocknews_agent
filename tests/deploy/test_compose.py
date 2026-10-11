@@ -77,9 +77,25 @@ def test_migrate_runs_once(base):
 def test_only_api_publishes_ports(base):
     for name, s in base["services"].items():
         if name == "api":
-            assert s["ports"] == ["8080:8080"]
+            assert s["ports"] == ["127.0.0.1:8080:8080"]
         elif name in ("postgres", "redis", "rsshub") or name in SERVICES:
             assert "ports" not in s, name
+
+
+def test_config_mounted_readonly_in_all_app_services(base):
+    for svc in SERVICES:
+        assert "../config:/app/config:ro" in base["services"][svc]["volumes"], svc
+    assert "restart" in (DEPLOY / "compose.yml").read_text().split("services:")[0]
+
+
+def test_app_services_have_stop_grace_period(base):
+    for svc in SERVICES:
+        assert base["services"][svc]["stop_grace_period"] == "60s", svc
+
+
+def test_e2e_disables_digest_lag():
+    e2e = load("compose.e2e.yml")
+    assert str(e2e["x-e2e-env"]["DIGEST_LAG_MINUTES"]) == "0"
 
 
 def test_redis_aof_and_version(base):
@@ -125,7 +141,10 @@ def test_prod_overrides(prod):
         assert svcs[svc]["deploy"]["resources"]["limits"]["memory"] == "256M"
     assert svcs["rsshub"]["deploy"]["resources"]["limits"]["memory"] == "512M"
     assert svcs["postgres"]["deploy"]["resources"]["limits"]["memory"] == "512M"
-    assert svcs["redis"]["deploy"]["resources"]["limits"]["memory"] == "128M"
+    assert svcs["redis"]["deploy"]["resources"]["limits"]["memory"] == "512M"
+    redis_cmd = svcs["redis"]["command"]
+    assert "--maxmemory 400mb" in redis_cmd and "--maxmemory-policy noeviction" in redis_cmd
+    assert "--appendonly yes" in redis_cmd and "--appendfsync everysec" in redis_cmd
     assert svcs["api"]["ports"] == ["127.0.0.1:8080:8080"]
 
 

@@ -193,6 +193,34 @@ async def test_run_consumer_sets_lag_and_reaps(bus, redis):
     assert CONSUMER_LAG.labels(STREAM, GROUP)._value.get() == 0
 
 
+async def test_run_consumer_recovers_from_deleted_group(bus, redis):
+    await bus.ensure_group(STREAM, GROUP)
+    stop = asyncio.Event()
+    seen: list[str] = []
+
+    async def handler(p):
+        seen.append(p["job_id"])
+
+    task = asyncio.create_task(run_consumer(bus, STREAM, GROUP, CONSUMER, handler, stop=stop))
+    await bus.publish(STREAM, job(1))
+    for _ in range(100):
+        if seen:
+            break
+        await asyncio.sleep(0.05)
+    assert seen == ["j1"]
+
+    await redis.delete(STREAM)  # drops the stream and its consumer group
+    await asyncio.sleep(0.3)
+    await bus.publish(STREAM, job(2))
+    for _ in range(200):
+        if "j2" in seen:
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.wait_for(task, 5)
+    assert "j2" in seen
+
+
 async def test_lag(bus):
     await bus.ensure_group(STREAM, GROUP)
     for i in range(3):
