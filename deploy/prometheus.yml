@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: newsagent
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - scheduler:8080
+          - ingestor:8080
+          - enricher:8080
+          - store:8080
+          - api:8080
+          - sink_alert:8080
+          - sink_digest:8080

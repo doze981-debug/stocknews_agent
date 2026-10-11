@@ -11,3 +11,5 @@ build/
 htmlcov/
 .superpowers/
 .sync/
+# Optional: backups written by the prod backup service
+deploy/backups/
