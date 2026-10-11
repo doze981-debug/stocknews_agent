@@ -39,6 +39,8 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --chown=app:app config config
 COPY --chown=app:app migrations migrations
 COPY --chown=app:app alembic.ini alembic.ini
+# Writable mount point for the `digests` volume (a fresh named volume inherits this ownership).
+RUN mkdir -p /data/digests && chown app:app /data/digests
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1
 USER app

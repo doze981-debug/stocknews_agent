@@ -55,8 +55,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       SCHEDULE: "@daily"
       BACKUP_KEEP_DAYS: 7
+      # Disable the image's weekly/monthly retention (defaults keep ~6 months).
+      BACKUP_KEEP_WEEKS: 0
+      BACKUP_KEEP_MONTHS: 0
     volumes:
-      - ./backups:/backups
+      - pgbackups:/backups
     depends_on:
       postgres:
         condition: service_healthy
+
+volumes:
+  pgbackups:

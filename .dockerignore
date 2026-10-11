@@ -8,3 +8,6 @@ docs
 *.pyc
 .pytest_cache
 .ruff_cache
+**/.env
+deploy/backups
+**/tests

@@ -134,7 +134,10 @@ def test_prod_backup(prod):
     assert b["image"].startswith("prodrigestivill/postgres-backup-local")
     assert b["environment"]["SCHEDULE"] == "@daily"
     assert str(b["environment"]["BACKUP_KEEP_DAYS"]) == "7"
-    assert any("./backups" in v for v in b["volumes"])
+    assert str(b["environment"]["BACKUP_KEEP_WEEKS"]) == "0"
+    assert str(b["environment"]["BACKUP_KEEP_MONTHS"]) == "0"
+    assert any(v.startswith("pgbackups:/backups") for v in b["volumes"])
+    assert "pgbackups" in prod["volumes"]
 
 
 def test_env_example_lists_every_setting():
@@ -146,3 +149,15 @@ def test_env_example_lists_every_setting():
     missing = {f.upper() for f in Settings.model_fields} - keys
     assert not missing, missing
     assert "POSTGRES_PASSWORD" in keys
+
+
+def test_dockerfile_creates_digest_dir_before_user():
+    text = (DEPLOY / "Dockerfile").read_text()
+    runtime = text.split("AS runtime", 1)[1]
+    mk = runtime.index("mkdir -p /data/digests")
+    assert "chown app:app /data/digests" in runtime
+    assert mk < runtime.index("USER app")
+
+
+def test_migrate_healthcheck_disabled(base):
+    assert base["services"]["migrate"]["healthcheck"] == {"disable": True}

@@ -52,6 +52,8 @@ services:
     image: newsagent:local
     env_file: .env
     command: alembic upgrade head
+    healthcheck:
+      disable: true
     restart: "no"
     depends_on:
       postgres:
