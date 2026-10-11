@@ -6,10 +6,12 @@ requires-python = ">=3.12"
 dependencies = [
     "newsagent-contracts",
     "newsagent-common",
+    "newsagent-plugins",
     "trafilatura",
     "py3langid",
     "httpx",
     "redis",
+    "litellm",
 ]
 
 [build-system]
@@ -22,3 +24,4 @@ packages = ["src/newsagent"]
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
+newsagent-plugins = { workspace = true }
