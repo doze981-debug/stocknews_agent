@@ -18,6 +18,7 @@ members = [
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
     "newsagent-scheduler",
+    "newsagent-sink-alert",
     "newsagent-store",
     "newsagent-workspace",
 ]
@@ -184,6 +185,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7", size = 25007, upload-time = "2025-07-03T22:54:43.528Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl", hash = "sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e", size = 7490, upload-time = "2025-07-03T22:54:42.156Z" },
+]
+
+[[package]]
+name = "aiosmtplib"
+version = "5.1.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/5c/9cabc5db6d607616e81ba6d8f1f231cd5a75955807a308c1090a59072d6d/aiosmtplib-5.1.3.tar.gz", hash = "sha256:ac2b418d3260ba62d9cfd0fe7359726e9dc009a4e8e8d9909fdfae332f522a7c", size = 77010, upload-time = "2026-09-08T02:11:20.532Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/0a/b56ab8163d54960337fdca475d3dfd56c8badf6172e79cf2ad00d5335dc1/aiosmtplib-5.1.3-py3-none-any.whl", hash = "sha256:f7d76ce3d4995a65a178c1f11e1bd1607706b921d00cb768e7a2c7f7ef5517a8", size = 30116, upload-time = "2026-09-08T02:11:19.352Z" },
 ]
 
 [[package]]
@@ -1746,8 +1756,10 @@ version = "0.1.0"
 source = { editable = "libs/common" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "aiosmtplib" },
     { name = "alembic" },
     { name = "asyncpg" },
+    { name = "httpx" },
     { name = "newsagent-contracts" },
     { name = "prometheus-client" },
     { name = "pydantic-settings" },
@@ -1759,8 +1771,10 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp" },
+    { name = "aiosmtplib" },
     { name = "alembic" },
     { name = "asyncpg" },
+    { name = "httpx" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "prometheus-client" },
     { name = "pydantic-settings" },
@@ -1942,6 +1956,31 @@ requires-dist = [
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "redis" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-sink-alert"
+version = "0.1.0"
+source = { editable = "services/sink_alert" }
+dependencies = [
+    { name = "httpx" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "structlog" },
 ]
 

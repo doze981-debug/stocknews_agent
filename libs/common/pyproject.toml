@@ -13,6 +13,8 @@ dependencies = [
     "asyncpg",
     "alembic",
     "redis>=5",
+    "httpx",
+    "aiosmtplib",
 ]
 
 [build-system]

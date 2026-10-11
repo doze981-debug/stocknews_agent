@@ -1,0 +1,124 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from newsagent.common.db import repository as repo
+from newsagent.contracts.config import TenantConfig, TopicConfig, TopicsConfig
+from newsagent.contracts.events import AlertCandidate
+from newsagent.sink_alert.service import AlertSink
+
+pytestmark = pytest.mark.integration
+
+T = datetime(2026, 10, 10, 12, 30, tzinfo=UTC)
+
+
+def make_config(alerts_per_hour=5, channels=("telegram:me", "email:me")) -> TopicsConfig:
+    return TopicsConfig(
+        tenants=[TenantConfig(id="ten", alert_channels=list(channels))],
+        topics=[
+            TopicConfig(
+                id="t1",
+                tenant="ten",
+                description="d",
+                queries=["q"],
+                languages=["en"],
+                schedule="*/15 * * * *",
+                alert_threshold=0.85,
+                alerts_per_hour=alerts_per_hour,
+                digest_min_relevance=0.5,
+            )
+        ],
+    )
+
+
+def cand(aid="a1", cluster="c1") -> dict:
+    return AlertCandidate(
+        article_id=aid,
+        topic_id="t1",
+        tenant="ten",
+        title="Big <news>",
+        url="https://example.com/x",
+        relevance=0.9123,
+        cluster_id=cluster,
+        enriched_at=T,
+    ).model_dump(mode="json")
+
+
+class FakeNotifier:
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.sent: list[tuple[str, str, str, str | None]] = []
+        self.fail_on = fail_on
+
+    async def send(self, channel, subject, text, html=None):
+        if channel == self.fail_on:
+            raise RuntimeError("down")
+        self.sent.append((channel, subject, text, html))
+
+
+def sink(engine, redis, notifier, **kw) -> AlertSink:
+    return AlertSink(engine, redis, make_config(**kw), notifier, clock=lambda: T)
+
+
+async def test_alert_sent_and_recorded(engine, redis, conn):
+    n = FakeNotifier()
+    await sink(engine, redis, n).handle(cand())
+    assert [s[0] for s in n.sent] == ["telegram:me", "email:me"]
+    _ch, subject, text, _ = n.sent[0]
+    assert text == "[t1] Big <news>\nrelevance 0.91\nhttps://example.com/x"
+    assert subject == "Alert t1: Big <news>"
+    assert await repo.was_delivered(conn, "alert", "a1", "ten")
+    assert await redis.ttl("alert_cl:t1:c1") > 0
+    assert await redis.ttl("alerts:t1:2026101012") > 0
+
+
+async def test_duplicate_alert_not_resent(engine, redis, conn):
+    n = FakeNotifier()
+    s = sink(engine, redis, n)
+    await s.handle(cand())
+    await redis.flushdb()  # even without cooldown, the delivery row blocks resend
+    await s.handle(cand())
+    assert len(n.sent) == 2  # 2 channels, once
+
+
+async def test_cluster_cooldown(engine, redis, conn):
+    n = FakeNotifier()
+    s = sink(engine, redis, n)
+    await s.handle(cand("a1", "c1"))
+    await s.handle(cand("a2", "c1"))  # same cluster
+    assert len(n.sent) == 2
+    await s.handle(cand("a3", "c2"))  # other cluster
+    assert len(n.sent) == 4
+
+
+async def test_rate_limit_per_hour(engine, redis, conn):
+    n = FakeNotifier()
+    s = sink(engine, redis, n, alerts_per_hour=2, channels=("telegram:me",))
+    for i in range(3):
+        await s.handle(cand(f"a{i}", f"c{i}"))
+    assert len(n.sent) == 2
+    assert not await repo.was_delivered(conn, "alert", "a2", "ten")
+
+
+async def test_hour_bucket_rolls_over(engine, redis, conn):
+    n = FakeNotifier()
+    cfg = make_config(alerts_per_hour=1, channels=("telegram:me",))
+    now = [T]
+    s = AlertSink(engine, redis, cfg, n, clock=lambda: now[0])
+    await s.handle(cand("a1", "c1"))
+    await s.handle(cand("a2", "c2"))
+    assert len(n.sent) == 1
+    now[0] = T + timedelta(hours=1)
+    await s.handle(cand("a3", "c3"))
+    assert len(n.sent) == 2
+
+
+async def test_send_failure_clears_cooldown_and_raises(engine, redis, conn):
+    n = FakeNotifier(fail_on="email:me")
+    s = sink(engine, redis, n)
+    with pytest.raises(RuntimeError):
+        await s.handle(cand())
+    assert not await redis.exists("alert_cl:t1:c1")
+    assert not await repo.was_delivered(conn, "alert", "a1", "ten")
+    # redelivery succeeds once the channel recovers
+    n.fail_on = None
+    await s.handle(cand())
+    assert await repo.was_delivered(conn, "alert", "a1", "ten")

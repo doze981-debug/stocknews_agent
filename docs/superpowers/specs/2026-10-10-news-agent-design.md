@@ -213,21 +213,23 @@ Tutti gli eventi hanno `schema_version`. Modifiche breaking ⇒ nuova versione +
 ```python
 class RawArticle(BaseModel):
     schema_version: Literal[1] = 1
-    article_id: str            # sha256(canonical_url)[:32]
+    article_id: str  # sha256(canonical_url)[:32]
     topic_ids: list[str]
     provider: str
     source_domain: str
-    url: HttpUrl               # canonico
+    url: HttpUrl  # canonico
     title: str
     summary: str | None
-    published_at: datetime | None   # dichiarato dalla fonte: NON affidabile
-    ingested_at: datetime           # UTC, orologio nostro
+    published_at: datetime | None  # dichiarato dalla fonte: NON affidabile
+    ingested_at: datetime  # UTC, orologio nostro
     provider_payload: dict
+
 
 class Entity(BaseModel):
     type: Literal["ticker", "org", "person", "place", "other"]
     value: str
-    confidence: float          # [0,1]
+    confidence: float  # [0,1]
+
 
 class EnrichedArticle(BaseModel):
     schema_version: Literal[1] = 1
@@ -237,9 +239,9 @@ class EnrichedArticle(BaseModel):
     lang: str | None
     body_text: str | None
     entities: list[Entity]
-    relevance: dict[str, float]     # topic_id -> [0,1]
-    sentiment: float | None         # [-1,1]
-    enrichment_version: str         # "llm=<model>;prompt=<id>" | "none"
+    relevance: dict[str, float]  # topic_id -> [0,1]
+    sentiment: float | None  # [-1,1]
+    enrichment_version: str  # "llm=<model>;prompt=<id>" | "none"
     enriched_at: datetime
 ```
 
