@@ -12,6 +12,7 @@ import structlog
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
 from newsagent.common.db import repository
 from newsagent.common.db.repository import ArticleView
+from newsagent.common.logging import bound_context
 from newsagent.common.metrics import DLQ_DEPTH
 from newsagent.common.settings import Settings, utcnow
 from newsagent.contracts import streams
@@ -224,7 +225,8 @@ def create_app(
                 params=dict(topic.providers[provider]),
                 requested_at=utcnow(),
             )
-            await bus.publish(streams.JOBS, job)
+            with bound_context(trace_id=job.job_id):
+                await bus.publish(streams.JOBS, job)
             job_ids.append(job.job_id)
         return {"job_ids": job_ids}
 

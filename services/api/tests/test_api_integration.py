@@ -239,6 +239,16 @@ async def test_jobs_trigger_all_providers(http, redis):
     assert next(j for j in jobs if j["provider"] == "rss")["params"] == {"feeds": ["http://x"]}
 
 
+async def test_jobs_messages_carry_trace_id(http, redis):
+    r = await http.post("/jobs", headers=KEY, json={"topic_id": "t1"})
+    ids = set(r.json()["job_ids"])
+    entries = await redis.xrange(streams.JOBS)
+    traces = {f["trace_id"] for _, f in entries}
+    assert traces == ids
+    for _, f in entries:
+        assert f["trace_id"] == json.loads(f["data"])["job_id"]
+
+
 async def test_jobs_single_provider_and_unknown(http, redis):
     r = await http.post("/jobs", headers=KEY, json={"topic_id": "t1", "provider": "gdelt"})
     assert r.status_code == 202 and len(r.json()["job_ids"]) == 1

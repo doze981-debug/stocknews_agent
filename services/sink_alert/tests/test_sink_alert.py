@@ -159,3 +159,15 @@ async def test_failed_send_returns_rate_budget(engine, redis, conn):
     n.fail_on = None
     await s.handle(cand())  # budget of 1 still available
     assert len(n.sent) == 1
+
+
+@pytest.mark.parametrize("field,value", [("topic_id", "gone"), ("tenant", "gone")])
+async def test_unknown_topic_or_tenant_acked_without_touching_redis(
+    engine, redis, conn, field, value
+):
+    n = FakeNotifier()
+    payload = cand() | {field: value}
+    await sink(engine, redis, n).handle(payload)  # no raise: message is acked
+    assert n.sent == []
+    assert await redis.keys("alert_cl:*") == []
+    assert await redis.keys("alerts:*") == []

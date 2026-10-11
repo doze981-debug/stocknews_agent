@@ -90,6 +90,33 @@ async def test_emit_only_when_leader(redis, topics_path):
     assert job.requested_at.utcoffset() == UTC.utcoffset(None)
 
 
+async def test_emit_binds_trace_id_around_publish_and_restores(redis, topics_path):
+    from structlog.contextvars import bind_contextvars, get_contextvars
+
+    class CtxBus(FakeBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ctx: list[dict] = []
+
+        async def publish(self, stream, event):
+            self.ctx.append(dict(get_contextvars()))
+            return await super().publish(stream, event)
+
+    bus = CtxBus()
+    sched = Scheduler(bus, LeaderLock(redis, instance_id="a"), topics_path, KNOWN)
+    await sched.renew_leadership()
+    bind_contextvars(trace_id="outer")
+    try:
+        await sched.emit("fed-rates", "rss")
+        (_, job) = bus.published[0]
+        assert bus.ctx[0]["trace_id"] == job.job_id
+        assert get_contextvars()["trace_id"] == "outer"
+    finally:
+        from structlog.contextvars import clear_contextvars
+
+        clear_contextvars()
+
+
 async def test_emit_removed_topic_skipped(redis, topics_path):
     a, bus, _ = make(redis, topics_path)
     await a.renew_leadership()

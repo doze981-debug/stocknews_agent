@@ -7,6 +7,7 @@ from pathlib import Path
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from newsagent.common.logging import bound_context
 from newsagent.common.settings import utcnow
 from newsagent.contracts.bus import EventBus
 from newsagent.contracts.config import TopicsConfig, load_topics
@@ -117,7 +118,8 @@ class Scheduler:
             params=dict(topic.providers[provider]),
             requested_at=utcnow(),
         )
-        await self.bus.publish(JOBS, job)
+        with bound_context(trace_id=job.job_id):
+            await self.bus.publish(JOBS, job)
         log.info("job_published", topic_id=topic_id, provider=provider, job_id=job.job_id)
 
     def _schedule_all(self) -> None:

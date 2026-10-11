@@ -57,7 +57,7 @@ def _topic(tid: str) -> TopicConfig:
 
 @pytest.fixture
 def config() -> TopicsConfig:
-    tenant = TenantConfig.model_validate({"id": "x", "channels": []})
+    tenant = TenantConfig.model_validate({"id": "x", "alert_channels": []})
     return TopicsConfig(tenants=[tenant], topics=[_topic("t1"), _topic("t2")])
 
 

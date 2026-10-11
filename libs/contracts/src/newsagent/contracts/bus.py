@@ -70,7 +70,9 @@ class RedisStreamsBus:
         trace_id = get_contextvars().get(TRACE_FIELD)
         if trace_id:
             fields[TRACE_FIELD] = str(trace_id)
-        msg_id = await self._r.xadd(stream, fields, maxlen=streams.maxlen_for(stream), approximate=True)
+        msg_id = await self._r.xadd(
+            stream, fields, maxlen=streams.maxlen_for(stream), approximate=True
+        )
         return _text(msg_id)
 
     async def ensure_group(self, stream: str, group: str) -> None:

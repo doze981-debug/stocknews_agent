@@ -4,7 +4,7 @@ import logging
 import sys
 
 import structlog
-from structlog.contextvars import bind_contextvars, clear_contextvars
+from structlog.contextvars import bind_contextvars, bound_contextvars, clear_contextvars
 
 _service: str | None = None
 
@@ -31,6 +31,11 @@ def configure_logging(service: str) -> None:
 
 def bind_context(**kw: object) -> None:
     bind_contextvars(**kw)
+
+
+def bound_context(**kw: object):
+    """Context manager: bind log context for the block, then restore the previous values."""
+    return bound_contextvars(**kw)
 
 
 def clear_context() -> None:

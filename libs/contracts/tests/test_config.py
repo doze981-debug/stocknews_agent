@@ -111,3 +111,30 @@ def test_example_config_loads():
     root = Path(__file__).resolve().parents[3]
     cfg = load_topics(root / "config/topics.yaml", {"rss", "gdelt", "finnhub"})
     assert cfg.topic("fed-rates").priority == "high"
+
+
+def test_typo_key_in_topic_rejected(tmp_path):
+    topics = TOPIC + "    keyword_must_any: [fed]\n"
+    with pytest.raises(ValueError, match="keyword_must_any"):
+        load_topics(make(tmp_path, topics))
+
+
+def test_typo_key_in_defaults_rejected(tmp_path):
+    text = make(tmp_path).read_text().replace("defaults:\n", "defaults:\n  alert_treshold: 0.5\n")
+    with pytest.raises(ValueError, match="alert_treshold"):
+        load_topics(write(tmp_path, text))
+
+
+def test_typo_key_in_tenant_digest_and_limits_rejected(tmp_path):
+    base = make(tmp_path).read_text()
+    for bad, key in (
+        (
+            base.replace("    alert_channels:", "    alert_chanels: []\n    alert_channels:"),
+            "alert_chanels",
+        ),
+        (base.replace("tz: Europe/Rome", "tz: Europe/Rome, chanels: []"), "chanels"),
+        (base + "provider_limits:\n  rss: { rate_per_minute: 1, burst: 1, brust: 2 }\n", "brust"),
+        (base + "extra_section: 1\n", "extra_section"),
+    ):
+        with pytest.raises(ValueError, match=key):
+            load_topics(write(tmp_path, bad))

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _CHANNEL_RE = re.compile(r"^(telegram|email):[A-Za-z0-9_-]+$")
 
@@ -20,6 +20,9 @@ TOPIC_DEFAULTS: dict[str, Any] = {
     "alerts_per_hour": 5,
     "digest_min_relevance": 0.5,
 }
+
+
+_TOP_LEVEL_KEYS = {"defaults", "tenants", "topics", "provider_limits"}
 
 
 def _check_cron(value: str) -> str:
@@ -38,6 +41,8 @@ def _check_channels(values: list[str]) -> list[str]:
 
 
 class DigestConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     cron: str
     tz: str
     channels: list[str]
@@ -63,6 +68,8 @@ class DigestConfig(BaseModel):
 
 
 class TenantConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     alert_channels: list[str] = Field(default_factory=list)
     digest: DigestConfig | None = None
@@ -74,6 +81,8 @@ class TenantConfig(BaseModel):
 
 
 class ProviderLimit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     rate_per_minute: float = Field(gt=0)
     burst: int = Field(ge=1)
 
@@ -86,6 +95,8 @@ DEFAULT_PROVIDER_LIMITS: dict[str, ProviderLimit] = {
 
 
 class TopicConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     tenant: str
     description: str
@@ -108,6 +119,8 @@ class TopicConfig(BaseModel):
 
 
 class TopicsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     tenants: list[TenantConfig]
     topics: list[TopicConfig]
     provider_limits: dict[str, ProviderLimit] = Field(default_factory=dict)
@@ -145,6 +158,9 @@ class TopicsConfig(BaseModel):
 def load_topics(path: Path, known_providers: set[str] | None = None) -> TopicsConfig:
     """Load and validate a topics file; `defaults` are merged into each topic (topic wins)."""
     raw = yaml.safe_load(Path(path).read_text()) or {}
+    unknown_top = set(raw) - _TOP_LEVEL_KEYS
+    if unknown_top:
+        raise ValueError(f"unknown top-level keys in topics file: {', '.join(sorted(unknown_top))}")
     defaults = {**TOPIC_DEFAULTS, **(raw.get("defaults") or {})}
     topics = [{**defaults, **t} for t in raw.get("topics") or []]
     limits = {k: v.model_copy() for k, v in DEFAULT_PROVIDER_LIMITS.items()}

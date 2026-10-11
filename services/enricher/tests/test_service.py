@@ -16,7 +16,9 @@ from newsagent.enricher.service import MAX_BODY_CHARS, REENRICH_QUEUE, EnricherS
 from pydantic import ValidationError
 
 NOW = datetime(2026, 10, 10, 12, 0, tzinfo=UTC)
-LONG_EN = "The central bank said that it will keep interest rates unchanged for the time being. " * 3
+LONG_EN = (
+    "The central bank said that it will keep interest rates unchanged for the time being. " * 3
+)
 LLM_OK = '{"entities":[],"relevance":{"fed":0.9,"other":0.9},"sentiment":0.1}'
 
 

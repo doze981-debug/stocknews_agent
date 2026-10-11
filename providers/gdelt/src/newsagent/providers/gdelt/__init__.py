@@ -47,6 +47,8 @@ class GdeltProvider:
     async def fetch(
         self, topic: TopicConfig, params: dict, http: httpx.AsyncClient
     ) -> list[ProviderItem]:
+        if not any(q.strip() for q in topic.queries):
+            raise ProviderError("gdelt requires non-empty queries")
         query = {
             "query": build_query(topic.queries, topic.languages),
             "mode": "ArtList",

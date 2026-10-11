@@ -95,3 +95,13 @@ async def test_empty_articles_ok(body):
     respx.get(ENDPOINT).mock(return_value=httpx.Response(200, content=json.dumps(body)))
     async with httpx.AsyncClient() as c:
         assert await GdeltProvider().fetch(topic(), {}, c) == []
+
+
+@respx.mock
+@pytest.mark.parametrize("queries", [[], ["", "  "]])
+async def test_empty_queries_raise_without_http_call(queries):
+    route = respx.get(ENDPOINT).respond(200, json={"articles": []})
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ProviderError, match="non-empty queries"):
+            await GdeltProvider().fetch(topic(queries=queries), {}, client)
+    assert not route.called

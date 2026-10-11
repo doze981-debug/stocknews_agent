@@ -43,12 +43,25 @@ class AlertSink:
                 log.info("alert_already_delivered", article_id=a.article_id)
                 return
 
+        # Resolve config first: an unknown topic/tenant must not consume cooldown or rate budget.
+        try:
+            topic = self._config.topic(a.topic_id)
+            channels = self._config.tenant(a.tenant).alert_channels
+        except KeyError as exc:
+            log.error(
+                "alert_unknown_topic_or_tenant",
+                article_id=a.article_id,
+                topic_id=a.topic_id,
+                tenant=a.tenant,
+                missing=str(exc),
+            )
+            return
+
         cooldown_key = f"alert_cl:{a.topic_id}:{a.cluster_id}"
         if not await self._redis.set(cooldown_key, 1, nx=True, ex=COOLDOWN_S):
             log.info("alert_cluster_cooldown", article_id=a.article_id, cluster_id=a.cluster_id)
             return
 
-        topic = self._config.topic(a.topic_id)
         rate_key = f"alerts:{a.topic_id}:{self._clock().strftime('%Y%m%d%H')}"
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.incr(rate_key)
@@ -65,7 +78,6 @@ class AlertSink:
             await self._redis.delete(cooldown_key)
             return
 
-        channels = self._config.tenant(a.tenant).alert_channels
         text = f"[{a.topic_id}] {a.title}\nrelevance {a.relevance:.2f}\n{a.url}"
         subject = f"Alert {a.topic_id}: {a.title[:80]}"
         html = (

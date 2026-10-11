@@ -126,9 +126,9 @@ async def run_consumer(
             log.warning("consumer_group_missing_recreating", stream=stream, group=group)
             try:
                 await bus.ensure_group(stream, group)
-            except Exception:
+            except Exception:  # noqa: BLE001 - logged and retried by _loop_error
                 await _loop_error(stop, stream, group)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged and retried by _loop_error
             await _loop_error(stop, stream, group)
 
 
