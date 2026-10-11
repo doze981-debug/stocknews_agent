@@ -1,0 +1,17 @@
+# Topics used by deploy/compose.e2e.yml (mounted as /app/config/topics.yaml).
+tenants:
+  - id: e2e
+    alert_channels: ["email:e2e"]
+    digest: { cron: "0 7 * * *", tz: UTC, channels: ["email:e2e"] }
+
+topics:
+  - id: e2e
+    tenant: e2e
+    description: "E2E smoke-test topic"
+    queries: ["E2E Alpha", "E2E Beta"]
+    keywords_must_any: ["e2e"]
+    providers:
+      rss:
+        feeds: ["http://fixtures/feed.xml"]
+    schedule: "* * * * *"
+    alert_threshold: 0.9

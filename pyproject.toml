@@ -40,6 +40,7 @@ newsagent-sink-digest = { workspace = true }
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+addopts = '-m "not e2e"'
 markers = [
     "integration: uses real Redis/Postgres (TEST_REDIS_URL / TEST_DATABASE_URL or testcontainers)",
     "e2e: end-to-end tests against the full compose stack",

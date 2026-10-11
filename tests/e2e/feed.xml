@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>E2E Fixture Feed</title>
+    <link>http://fixtures/</link>
+    <description>Static feed used by the compose end-to-end smoke test</description>
+    <item>
+      <title>E2E Alpha: central bank holds rates steady</title>
+      <link>http://fixtures/a1</link>
+      <guid isPermaLink="true">http://fixtures/a1</guid>
+      <description>Alpha item for the e2e smoke test.</description>
+      <pubDate>Mon, 05 Oct 2026 08:00:00 +0000</pubDate>
+    </item>
+    <item>
+      <title>E2E Beta: quarterly outlook revised upward</title>
+      <link>http://fixtures/a2</link>
+      <guid isPermaLink="true">http://fixtures/a2</guid>
+      <description>Beta item for the e2e smoke test.</description>
+      <pubDate>Mon, 05 Oct 2026 09:00:00 +0000</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,69 @@
+# E2E override. Run from the repo root:
+#   cp deploy/.env.example deploy/.env
+#   docker compose -f deploy/compose.yml -f deploy/compose.e2e.yml up -d --build
+#   uv run pytest -m e2e tests/e2e -v
+# Adds a static feed server (fixtures) and a mail catcher (mailpit); app services read
+# tests/e2e/topics_e2e.yaml and use a mocked LLM.
+
+x-e2e-env: &e2e-env
+  TOPICS_PATH: /app/config/topics.yaml
+  LLM_MOCK_RESPONSE: '{"entities": [], "relevance": {"e2e": 0.95}, "sentiment": 0.0}'
+  API_KEY: e2e
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_USER: ""
+  SMTP_PASSWORD: ""
+  SMTP_FROM: newsagent@example.com
+  EMAIL_RECIPIENTS: '{"e2e": "e2e@example.com"}'
+  TELEGRAM_BOT_TOKEN: ""
+  TELEGRAM_CHATS: "{}"
+
+x-e2e-topics: &e2e-topics ../tests/e2e/topics_e2e.yaml:/app/config/topics.yaml:ro
+
+services:
+  fixtures:
+    image: nginx:alpine
+    volumes:
+      - ../tests/e2e:/usr/share/nginx/html:ro
+
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
+
+  api:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+
+  scheduler:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+
+  ingestor:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+    depends_on:
+      fixtures:
+        condition: service_started
+
+  enricher:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+
+  store:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+
+  sink_alert:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+    depends_on:
+      mailpit:
+        condition: service_started
+
+  sink_digest:
+    environment: *e2e-env
+    volumes: [*e2e-topics]
+    depends_on:
+      mailpit:
+        condition: service_started
