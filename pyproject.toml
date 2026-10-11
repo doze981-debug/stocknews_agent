@@ -9,6 +9,7 @@ dependencies = []
 dev = [
     "pytest",
     "pytest-asyncio",
+    "httpx",
     "respx",
     "fakeredis[lua]",
     "testcontainers[postgres,redis]",
@@ -32,6 +33,7 @@ newsagent-ingestor = { workspace = true }
 newsagent-scheduler = { workspace = true }
 newsagent-enricher = { workspace = true }
 newsagent-store = { workspace = true }
+newsagent-api = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

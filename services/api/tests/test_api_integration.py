@@ -1,0 +1,261 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from newsagent.api.app import create_app
+from newsagent.common.settings import Settings
+from newsagent.contracts import streams
+from newsagent.contracts.config import load_topics
+from newsagent.contracts.events import DeadLetter, EnrichedArticle, Entity, RawArticle
+from sqlalchemy import text
+
+pytestmark = pytest.mark.integration
+
+T = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+KEY = {"X-API-Key": "secret"}
+
+YAML = """
+tenants:
+  - id: me
+  - id: other
+topics:
+  - id: t1
+    tenant: me
+    description: d
+    queries: [q]
+    providers:
+      rss: {feeds: [http://x]}
+      gdelt: {}
+  - id: t2
+    tenant: other
+    description: d
+    queries: [q]
+    providers:
+      rss: {feeds: [http://y]}
+"""
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    p = tmp_path / "topics.yaml"
+    p.write_text(YAML)
+    return load_topics(p)
+
+
+def make_app(engine, bus, redis, cfg, api_key="secret", env="dev"):
+    return create_app(Settings(api_key=api_key, env=env), engine, bus, redis, lambda: cfg)
+
+
+def client(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+
+
+@pytest.fixture
+async def http(engine, bus, redis, cfg):
+    app = make_app(engine, bus, redis, cfg)
+    async with client(app) as c:
+        yield c
+
+
+def test_prod_without_key_fails_startup(engine, bus, redis, cfg):
+    with pytest.raises(RuntimeError):
+        make_app(engine, bus, redis, cfg, api_key="", env="prod")
+
+
+async def test_401_without_key(http):
+    r = await http.get("/articles")
+    assert r.status_code == 401
+    assert r.json() == {"detail": "invalid api key"}
+    r = await http.get("/articles", headers={"X-API-Key": "wrong"})
+    assert r.status_code == 401
+
+
+async def test_200_with_key(http):
+    r = await http.get("/articles", headers=KEY)
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)
+
+
+async def test_dev_without_configured_key_is_open(engine, bus, redis, cfg):
+    app = make_app(engine, bus, redis, cfg, api_key="", env="dev")
+    async with client(app) as c:
+        assert (await c.get("/articles")).status_code == 200
+
+
+async def test_health_public(http):
+    assert (await http.get("/health")).status_code == 200
+    r = await http.get("/ready")
+    assert r.status_code == 200
+    assert r.json()["redis"] is True and r.json()["postgres"] is True
+    m = await http.get("/metrics")
+    assert m.status_code == 200
+    assert "dlq_depth" in m.text
+
+
+async def test_ready_503_when_redis_down(engine, bus, cfg):
+    class Dead:
+        async def ping(self):
+            raise ConnectionError("down")
+
+    app = make_app(engine, bus, Dead(), cfg)
+    async with client(app) as c:
+        r = await c.get("/ready")
+    assert r.status_code == 503
+    assert r.json()["redis"] is False and r.json()["postgres"] is True
+
+
+async def seed(engine, aid, topics, ingested, enriched_at, relevance=None):
+    r = RawArticle(
+        article_id=aid,
+        topic_ids=topics,
+        provider="rss",
+        source_domain="example.com",
+        url=f"https://example.com/{aid}",
+        title=f"title {aid}",
+        summary=None,
+        published_at=ingested,
+        ingested_at=ingested,
+        provider_payload={},
+    )
+    e = EnrichedArticle(
+        raw=r,
+        cluster_id=f"c-{aid}",
+        is_canonical=True,
+        lang="en",
+        body_text="b",
+        entities=[Entity(type="ticker", value="AAPL", confidence=0.9)],
+        relevance=relevance or {t: 0.8 for t in topics},
+        sentiment=0.1,
+        enrichment_version="v1",
+        enriched_at=enriched_at,
+    )
+    from newsagent.store.service import StoreService
+
+    svc = StoreService(engine)
+    await svc.handle_enriched(e.model_dump(mode="json"))
+
+
+@pytest.fixture
+async def seeded(engine, conn):  # conn truncates tables
+    await conn.commit()
+    await seed(engine, "a1", ["t1"], T, T)
+    await seed(engine, "a2", ["t2"], T + timedelta(minutes=1), T + timedelta(minutes=1))
+    yield
+    await conn.execute(
+        text("TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries")
+    )
+    await conn.commit()
+
+
+async def test_articles_as_of(http, seeded):
+    r = await http.get("/articles", headers=KEY)
+    assert {a["article_id"] for a in r.json()} == {"a1", "a2"}
+    as_of = (T + timedelta(seconds=30)).isoformat()
+    r = await http.get("/articles", headers=KEY, params={"as_of": as_of})
+    assert [a["article_id"] for a in r.json()] == ["a1"]
+
+
+async def test_naive_datetime_422(http):
+    r = await http.get("/articles", headers=KEY, params={"as_of": "2026-01-01T12:00:00"})
+    assert r.status_code == 422
+
+
+async def test_tenant_filter(http, seeded):
+    r = await http.get("/articles", headers=KEY, params={"tenant": "me"})
+    assert [a["article_id"] for a in r.json()] == ["a1"]
+    r = await http.get("/articles", headers=KEY, params={"tenant": "me", "topic_id": "t2"})
+    assert r.json() == []
+    r = await http.get("/articles", headers=KEY, params={"tenant": "nope"})
+    assert r.status_code == 404
+    r = await http.get("/articles", headers=KEY, params={"topic_id": "t2"})
+    assert [a["article_id"] for a in r.json()] == ["a2"]
+
+
+async def test_limit_bounds(http):
+    for bad in (0, 501):
+        r = await http.get("/articles", headers=KEY, params={"limit": bad})
+        assert r.status_code == 422
+    assert (await http.get("/articles", headers=KEY, params={"limit": 500})).status_code == 200
+
+
+async def put_dlq(redis, payload, stream=streams.JOBS, mid="1-0", error="boom"):
+    dl = DeadLetter(
+        stream=stream, message_id=mid, payload=payload, error=error, attempts=5, failed_at=T
+    )
+    return await redis.xadd(streams.DLQ, {"data": dl.model_dump_json()})
+
+
+async def test_dlq_replay_roundtrip(http, redis):
+    job = {
+        "schema_version": 1,
+        "job_id": "j1",
+        "topic_id": "t1",
+        "provider": "rss",
+        "params": {},
+        "requested_at": T.isoformat(),
+    }
+    dlq_id = await put_dlq(redis, job)
+    r = await http.get("/dlq", headers=KEY, params={"limit": 10})
+    assert r.status_code == 200
+    body = r.json()
+    assert body[0]["message_id"] == dlq_id
+    assert body[0]["stream"] == streams.JOBS and body[0]["error"] == "boom"
+    assert body[0]["attempts"] == 5 and body[0]["payload"] == job
+
+    r = await http.post(f"/dlq/{dlq_id}/replay", headers=KEY)
+    assert r.status_code == 202
+    assert r.json() == {"replayed": dlq_id, "stream": streams.JOBS}
+    entries = await redis.xrange(streams.JOBS)
+    assert len(entries) == 1 and json.loads(entries[0][1]["data"]) == job
+    assert await redis.xlen(streams.DLQ) == 0
+
+    r = await http.post(f"/dlq/{dlq_id}/replay", headers=KEY)
+    assert r.status_code == 404
+
+
+async def test_dlq_replay_malformed_refused(http, redis):
+    dlq_id = await put_dlq(redis, {"raw": "not json"})
+    r = await http.post(f"/dlq/{dlq_id}/replay", headers=KEY)
+    assert r.status_code == 409
+    assert await redis.xlen(streams.DLQ) == 1
+
+
+async def test_dlq_limit_bounds(http):
+    assert (await http.get("/dlq", headers=KEY, params={"limit": 0})).status_code == 422
+    assert (await http.get("/dlq", headers=KEY, params={"limit": 501})).status_code == 422
+
+
+async def test_jobs_trigger_all_providers(http, redis):
+    r = await http.post("/jobs", headers=KEY, json={"topic_id": "t1"})
+    assert r.status_code == 202
+    ids = r.json()["job_ids"]
+    assert len(ids) == 2
+    entries = await redis.xrange(streams.JOBS)
+    jobs = [json.loads(f["data"]) for _, f in entries]
+    assert {j["provider"] for j in jobs} == {"rss", "gdelt"}
+    assert {j["job_id"] for j in jobs} == set(ids)
+    assert next(j for j in jobs if j["provider"] == "rss")["params"] == {"feeds": ["http://x"]}
+
+
+async def test_jobs_single_provider_and_unknown(http, redis):
+    r = await http.post("/jobs", headers=KEY, json={"topic_id": "t1", "provider": "gdelt"})
+    assert r.status_code == 202 and len(r.json()["job_ids"]) == 1
+    r = await http.post("/jobs", headers=KEY, json={"topic_id": "t1", "provider": "finnhub"})
+    assert r.status_code == 404
+    r = await http.post("/jobs", headers=KEY, json={"topic_id": "zzz"})
+    assert r.status_code == 404
+    r = await http.post("/jobs", json={"topic_id": "t1"})
+    assert r.status_code == 401
+
+
+async def test_config_load_error_503(engine, bus, redis):
+    def boom():
+        raise ValueError("bad yaml")
+
+    app = create_app(Settings(api_key="secret"), engine, bus, redis, boom)
+    async with client(app) as c:
+        r = await c.post("/jobs", headers=KEY, json={"topic_id": "t1"})
+        assert r.status_code == 503
+        r = await c.get("/articles", headers=KEY, params={"tenant": "me"})
+        assert r.status_code == 503
