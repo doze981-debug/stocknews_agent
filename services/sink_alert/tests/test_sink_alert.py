@@ -122,3 +122,40 @@ async def test_send_failure_clears_cooldown_and_raises(engine, redis, conn):
     n.fail_on = None
     await s.handle(cand())
     assert await repo.was_delivered(conn, "alert", "a1", "ten")
+
+
+async def test_rate_limited_skip_releases_cooldown(engine, redis, conn):
+    n = FakeNotifier()
+    cfg = make_config(alerts_per_hour=1, channels=("telegram:me",))
+    now = [T]
+    s = AlertSink(engine, redis, cfg, n, clock=lambda: now[0])
+    await s.handle(cand("a1", "c1"))
+    await s.handle(cand("a2", "c2"))  # rate limited
+    assert len(n.sent) == 1
+    assert not await redis.exists("alert_cl:t1:c2")
+    now[0] = T + timedelta(hours=1)
+    await s.handle(cand("a3", "c2"))  # same cluster, next hour bucket
+    assert len(n.sent) == 2
+
+
+async def test_partial_failure_retry_sends_only_failed_channel(engine, redis, conn):
+    n = FakeNotifier(fail_on="email:me")
+    s = sink(engine, redis, n)
+    with pytest.raises(RuntimeError):
+        await s.handle(cand())
+    assert [c[0] for c in n.sent] == ["telegram:me"]
+    n.fail_on = None
+    await s.handle(cand())
+    assert [c[0] for c in n.sent] == ["telegram:me", "email:me"]
+    assert await repo.was_delivered(conn, "alert", "a1", "ten")
+
+
+async def test_failed_send_returns_rate_budget(engine, redis, conn):
+    n = FakeNotifier(fail_on="telegram:me")
+    s = sink(engine, redis, n, alerts_per_hour=1, channels=("telegram:me",))
+    with pytest.raises(RuntimeError):
+        await s.handle(cand())
+    assert int(await redis.get("alerts:t1:2026101012")) == 0
+    n.fail_on = None
+    await s.handle(cand())  # budget of 1 still available
+    assert len(n.sent) == 1

@@ -146,3 +146,18 @@ async def test_routing_unknown_name_raises():
 
     with pytest.raises(ValueError):
         await MultiNotifier({"telegram": Strict()}).send("telegram:zzz", "s", "t")
+
+
+async def test_email_subject_control_chars_stripped(smtp_calls):
+    await make_email().send("email:me", "Line1\nLine2\r\tX", "plain")
+    assert smtp_calls[0][0]["Subject"] == "Line1 Line2 X"
+
+
+async def test_telegram_truncation_never_cuts_entity(respx_mock):
+    route = respx_mock.post(URL).respond(200, json={"ok": True})
+    async with httpx.AsyncClient() as http:
+        # "&" escapes to "&amp;" (5 chars); the offset makes the cut fall inside an entity
+        await TelegramNotifier(http, TOKEN, {"me": "42"}).send("telegram:me", "s", "x" + "&" * 5000)
+    body = json.loads(route.calls.last.request.content)["text"]
+    assert len(body) <= 4096
+    assert body.endswith("&amp;…")

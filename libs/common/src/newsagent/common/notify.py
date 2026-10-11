@@ -6,6 +6,7 @@ httpx exception (``from None``), whose text contains the URL.
 """
 
 import html as html_lib
+import re
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -35,9 +36,17 @@ def _lookup(mapping: dict[str, str], channel: str, kind: str) -> str:
 
 
 def _truncate(text: str, limit: int) -> str:
+    """Cut to ``limit`` chars ending in an ellipsis, never leaving a partial ``&...;`` entity."""
     if len(text) <= limit:
         return text
-    return text[: limit - len(_ELLIPSIS)] + _ELLIPSIS
+    cut = text[: limit - len(_ELLIPSIS)]
+    amp = cut.rfind("&")
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    return cut + _ELLIPSIS
+
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 class TelegramNotifier:
@@ -48,7 +57,8 @@ class TelegramNotifier:
 
     async def send(self, channel: str, subject: str, text: str, html: str | None = None) -> None:
         chat_id = _lookup(self._chats, channel, "telegram")
-        # Truncate after escaping so the HTML entities are never cut in half.
+        # Truncate after escaping (the limit applies to the sent text); _truncate avoids
+        # leaving a partial entity at the cut.
         body = _truncate(html_lib.escape(text), TELEGRAM_LIMIT)
         try:
             resp = await self._http.post(
@@ -86,7 +96,7 @@ class EmailNotifier:
     async def send(self, channel: str, subject: str, text: str, html: str | None = None) -> None:
         to = _lookup(self._recipients, channel, "email")
         msg = EmailMessage()
-        msg["Subject"] = subject
+        msg["Subject"] = _CONTROL_RE.sub(" ", subject).strip()
         msg["From"] = self._sender
         msg["To"] = to
         msg.set_content(text)

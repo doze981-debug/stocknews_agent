@@ -61,6 +61,8 @@ class AlertSink:
                 topic_id=a.topic_id,
                 limit=topic.alerts_per_hour,
             )
+            # Nothing was sent: do not suppress the cluster for the whole cooldown.
+            await self._redis.delete(cooldown_key)
             return
 
         channels = self._config.tenant(a.tenant).alert_channels
@@ -72,10 +74,10 @@ class AlertSink:
         )
         try:
             for channel in channels:
-                await self._notifier.send(channel, subject, text, html)
+                await self._send_channel(channel, a, subject, text, html)
         except Exception:
-            # Let the redelivered message pass the cooldown check again. The rate counter is
-            # intentionally left incremented (conservative over-count).
+            # Give back the budget and let the redelivered message pass the cooldown again.
+            await self._redis.decr(rate_key)
             await self._redis.delete(cooldown_key)
             raise
 
@@ -84,3 +86,15 @@ class AlertSink:
                 conn, SINK, a.article_id, a.tenant, "sent", {"channels": channels}
             )
         log.info("alert_sent", article_id=a.article_id, topic_id=a.topic_id, channels=channels)
+
+    async def _send_channel(
+        self, channel: str, a: AlertCandidate, subject: str, text: str, html: str
+    ) -> None:
+        """Send on one channel at most once per (article, tenant), even across redeliveries."""
+        sink = f"{SINK}:{channel}"
+        async with self._engine.connect() as conn:
+            if await repo.was_delivered(conn, sink, a.article_id, a.tenant):
+                return
+        await self._notifier.send(channel, subject, text, html)
+        async with self._engine.begin() as conn:
+            await repo.record_delivery(conn, sink, a.article_id, a.tenant, "sent", {})
