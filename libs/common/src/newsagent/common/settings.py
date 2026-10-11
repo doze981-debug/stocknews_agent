@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     finnhub_api_key: str = ""
     http_timeout_s: float = 15
     digest_output_dir: Path = Path("/data/digests")
+    # Digest windows end this many minutes before "now" so late ingestions/enrichments settle.
+    digest_lag_minutes: int = 15
     health_port: int = 8080
 
 

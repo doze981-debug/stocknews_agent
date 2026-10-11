@@ -120,7 +120,9 @@ async def seed(
         await repo.insert_enrichment(c, e)
 
 
-def builder(engine, tmp_path, *, llm=None, budget=None, notifier=None, **kw) -> DigestBuilder:
+def builder(
+    engine, tmp_path, *, llm=None, budget=None, notifier=None, clock=None, lag=0, **kw
+) -> DigestBuilder:
     return DigestBuilder(
         engine,
         make_config(**kw),
@@ -128,8 +130,9 @@ def builder(engine, tmp_path, *, llm=None, budget=None, notifier=None, **kw) -> 
         budget or FakeBudget(),
         notifier or FakeNotifier(),
         tmp_path,
-        clock=lambda: NOW,
+        clock=clock or (lambda: NOW),
         prompts_dir=PROMPT_DIR,
+        lag_minutes=lag,
     )
 
 
@@ -166,11 +169,8 @@ async def test_window_from_last_delivery(engine, conn, tmp_path):
     await conn.commit()
     last = WEND - timedelta(hours=3)
     async with engine.begin() as c:
-        await repo.record_delivery(c, "digest", "ten:old", "ten", "sent", {})
-        from sqlalchemy import text
-
-        await c.execute(
-            text("UPDATE sink_deliveries SET delivered_at = :d WHERE sink='digest'"), {"d": last}
+        await repo.record_delivery(
+            c, "digest", "ten:old", "ten", "sent", {"window_end": last.isoformat()}
         )
     await seed(engine, "old", ["t1"], last - timedelta(minutes=1))
     await seed(engine, "new", ["t1"], last + timedelta(minutes=1))
@@ -318,9 +318,90 @@ async def test_real_enricher_with_mock_llm_and_braces(engine, conn, tmp_path, re
         tmp_path,
         clock=lambda: NOW,
         prompts_dir=prompts,
+        lag_minutes=0,
     )
     d = await b.build("ten")
     assert d is not None and "Mock." in d.markdown
+
+
+async def test_window_end_uses_lag(engine, conn, tmp_path):
+    await conn.commit()
+    await seed(engine, "in", ["t1"], WEND - timedelta(minutes=16))
+    await seed(engine, "late", ["t1"], WEND - timedelta(minutes=5))
+    d = await builder(engine, tmp_path, lag=15).build("ten")
+    assert d is not None
+    assert d.digest_id == "ten:202610100645"
+    assert "title in" in d.markdown and "title late" not in d.markdown
+
+
+async def test_delivery_records_window_end(engine, conn, tmp_path):
+    await conn.commit()
+    await seed(engine, "x", ["t1"], WEND - timedelta(hours=1))
+    assert await builder(engine, tmp_path).run_and_send("ten") is True
+    async with engine.connect() as c:
+        detail = await repo.last_delivery_detail(c, "digest", "ten")
+    assert detail is not None and detail["n_items"] == 1
+    assert datetime.fromisoformat(detail["window_end"]) == WEND
+
+
+async def test_boundary_article_in_exactly_one_digest(engine, conn, tmp_path):
+    await conn.commit()
+    clock = {"now": NOW}
+    b = builder(engine, tmp_path, clock=lambda: clock["now"], lag=0, notifier=FakeNotifier())
+    await seed(engine, "before", ["t1"], WEND - timedelta(hours=1))
+    # ingested in the seconds between window_end and the actual delivery of digest 1
+    await seed(engine, "edge", ["t1"], WEND + timedelta(seconds=30))
+    await seed(engine, "exact", ["t1"], WEND)
+    assert await b.run_and_send("ten") is True  # digest 1 (window_end 07:00)
+    clock["now"] = NOW + timedelta(hours=24)
+    d2 = await b.build("ten")
+    assert d2 is not None
+    assert "title edge" in d2.markdown
+    assert "title exact" not in d2.markdown  # already in digest 1
+    assert "title before" not in d2.markdown
+    first = (tmp_path / "ten" / "2026-10-10_0700.md").read_text()
+    assert "title exact" in first and "title edge" not in first
+
+
+async def test_enrichment_after_window_end_is_visible(engine, conn, tmp_path):
+    """Ingested before window_end, enriched between window_end and the query: not lost."""
+    await conn.commit()
+    clock = {"now": NOW}
+    b = builder(engine, tmp_path, clock=lambda: clock["now"])
+    ing = WEND - timedelta(minutes=10)
+    r = RawArticle(
+        article_id="late",
+        topic_ids=["t1"],
+        provider="rss",
+        source_domain="example.com",
+        url="https://example.com/late",
+        title="title late",
+        summary="sum",
+        published_at=ing,
+        ingested_at=ing,
+        provider_payload={},
+    )
+    e = EnrichedArticle(
+        raw=r,
+        cluster_id="c-late",
+        is_canonical=True,
+        lang="en",
+        body_text="b",
+        entities=[],
+        relevance={"t1": 0.9},
+        sentiment=0.0,
+        enrichment_version="v1",
+        enriched_at=WEND + timedelta(seconds=5),  # after window_end, before the query
+    )
+    async with engine.begin() as c:
+        await repo.insert_article(c, r)
+        await repo.insert_cluster(c, "late", "c-late", True, ing)
+        await repo.insert_enrichment(c, e)
+    assert await b.run_and_send("ten") is True
+    assert "title late" in (tmp_path / "ten" / "2026-10-10_0700.md").read_text()
+    # the next digest starts after window_end: no duplicate
+    clock["now"] = NOW + timedelta(hours=24)
+    assert await b.build("ten") is None
 
 
 def test_cli_once_requires_tenant():

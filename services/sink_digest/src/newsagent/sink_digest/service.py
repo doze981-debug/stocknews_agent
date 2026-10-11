@@ -40,6 +40,7 @@ class DigestResult:
     html: str
     paths: list[Path]
     n_items: int
+    window_end: datetime
 
 
 def _environments() -> tuple[Environment, Environment]:
@@ -60,6 +61,7 @@ class DigestBuilder:
         output_dir: Path,
         clock: Callable[[], datetime] = utcnow,
         prompts_dir: Path | None = None,
+        lag_minutes: int | None = None,
     ) -> None:
         self._engine = engine
         self._config = config
@@ -69,20 +71,42 @@ class DigestBuilder:
         self._output_dir = Path(output_dir)
         self._clock = clock
         self._prompts_dir = prompts_dir if prompts_dir is not None else get_settings().prompts_dir
+        self._lag = timedelta(
+            minutes=lag_minutes if lag_minutes is not None else get_settings().digest_lag_minutes
+        )
         self._md_env, self._html_env = _environments()
+
+    async def _window_start(
+        self, conn, tenant_id: str, window_end: datetime
+    ) -> tuple[datetime, datetime]:
+        """Returns (display start, query start). Consecutive windows never overlap."""
+        detail = await repo.last_delivery_detail(conn, SINK, tenant_id)
+        prev_end: datetime | None = None
+        if detail and detail.get("window_end"):
+            try:
+                prev_end = datetime.fromisoformat(detail["window_end"])
+            except ValueError:
+                prev_end = None
+        if prev_end is None:  # no digest yet, or a delivery recorded without window_end
+            last = await repo.last_delivery_at(conn, SINK, tenant_id)
+            prev_end = last
+        if prev_end is None:
+            start = window_end - DEFAULT_WINDOW
+            return start, start
+        # query_articles bounds are inclusive: start just after the previous window_end.
+        return prev_end, prev_end + timedelta(microseconds=1)
 
     async def build(
         self, tenant_id: str, window_end: datetime | None = None
     ) -> DigestResult | None:
-        window_end = (window_end or self._clock()).replace(second=0, microsecond=0)
+        window_end = (window_end or (self._clock() - self._lag)).replace(second=0, microsecond=0)
         digest_id = f"{tenant_id}:{window_end:%Y%m%d%H%M}"
 
         sections: list[dict[str, Any]] = []
         async with self._engine.connect() as conn:
-            last = await repo.last_delivery_at(conn, SINK, tenant_id)
-            window_start = last if last is not None else window_end - DEFAULT_WINDOW
+            window_start, query_start = await self._window_start(conn, tenant_id, window_end)
             for topic in self._config.topics_for_tenant(tenant_id):
-                items = await self._topic_items(conn, topic, window_start, window_end)
+                items = await self._topic_items(conn, topic, query_start, window_end)
                 if items:
                     sections.append({"topic": topic, "items": items})
 
@@ -117,7 +141,7 @@ class DigestBuilder:
         paths[1].write_text(html, encoding="utf-8")
         n_items = sum(len(s["items"]) for s in sections)
         log.info("digest_built", tenant=tenant_id, digest_id=digest_id, n_items=n_items)
-        return DigestResult(digest_id, markdown, html, paths, n_items)
+        return DigestResult(digest_id, markdown, html, paths, n_items, window_end)
 
     async def _topic_items(self, conn, topic, since: datetime, window_end: datetime) -> list[dict]:
         views = await repo.query_articles(
@@ -125,7 +149,7 @@ class DigestBuilder:
             topic_ids=[topic.id],
             since=since,
             until=window_end,
-            as_of=window_end,
+            as_of=self._clock(),  # see enrichments that landed after window_end
             canonical_only=True,
             min_relevance=(topic.id, topic.digest_min_relevance),
             limit=QUERY_LIMIT,
@@ -133,7 +157,7 @@ class DigestBuilder:
         views.sort(key=lambda v: (v.relevance[topic.id], v.ingested_at), reverse=True)
         top = views[:TOP_N]
         cluster_ids = [v.cluster_id for v in top if v.cluster_id]
-        sizes = await repo.cluster_sizes(conn, cluster_ids, as_of=window_end)
+        sizes = await repo.cluster_sizes(conn, cluster_ids, as_of=self._clock())
         return [
             {
                 "title": v.title,
@@ -176,7 +200,12 @@ class DigestBuilder:
 
         async with self._engine.begin() as conn:
             await repo.record_delivery(
-                conn, SINK, result.digest_id, tenant_id, "sent", {"n_items": result.n_items}
+                conn,
+                SINK,
+                result.digest_id,
+                tenant_id,
+                "sent",
+                {"n_items": result.n_items, "window_end": result.window_end.isoformat()},
             )
         log.info("digest_sent", digest_id=result.digest_id, channels=digest_cfg.channels)
         return True

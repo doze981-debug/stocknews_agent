@@ -180,6 +180,22 @@ async def last_delivery_at(conn: AsyncConnection, sink: str, tenant: str) -> dat
     return (await conn.execute(stmt)).scalar_one()
 
 
+async def last_delivery_detail(
+    conn: AsyncConnection, sink: str, tenant: str
+) -> dict[str, Any] | None:
+    """`detail` of the most recent delivery for (sink, tenant), or None if there is none."""
+    stmt = (
+        select(sink_deliveries.c.detail)
+        .where(sink_deliveries.c.sink == sink, sink_deliveries.c.tenant == tenant)
+        .order_by(sink_deliveries.c.delivered_at.desc())
+        .limit(1)
+    )
+    row = (await conn.execute(stmt)).first()
+    if row is None:
+        return None
+    return dict(row[0] or {})
+
+
 def _require_aware(name: str, value: datetime | None) -> None:
     if value is not None and (value.tzinfo is None or value.utcoffset() is None):
         raise ValueError(f"{name}: naive datetime not allowed (timezone-aware UTC required)")

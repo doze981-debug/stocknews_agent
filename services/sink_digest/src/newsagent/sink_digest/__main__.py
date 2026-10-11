@@ -81,6 +81,7 @@ async def main(argv: list[str] | None = None) -> int:
         notifier,
         settings.digest_output_dir,
         prompts_dir=settings.prompts_dir,
+        lag_minutes=settings.digest_lag_minutes,
     )
     try:
         if args.once:

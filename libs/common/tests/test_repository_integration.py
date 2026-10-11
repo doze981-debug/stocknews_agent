@@ -164,6 +164,17 @@ async def test_delivery_idempotent(conn):
     assert last is not None and last.tzinfo is not None
 
 
+async def test_last_delivery_detail(conn):
+    assert await repo.last_delivery_detail(conn, "digest", "acme") is None
+    await repo.record_delivery(conn, "digest", "d1", "acme", "sent", {"window_end": "a"})
+    await conn.execute(
+        text("UPDATE sink_deliveries SET delivered_at = delivered_at - interval '1 hour'")
+    )
+    await repo.record_delivery(conn, "digest", "d2", "acme", "sent", {"window_end": "b"})
+    await repo.record_delivery(conn, "digest", "d3", "other", "sent", {"window_end": "z"})
+    assert await repo.last_delivery_detail(conn, "digest", "acme") == {"window_end": "b"}
+
+
 async def test_migration_downgrade_upgrade(pg_url, engine):
     from conftest import _alembic
 

@@ -17,6 +17,7 @@ x-e2e-env: &e2e-env
   EMAIL_RECIPIENTS: '{"e2e": "e2e@example.com"}'
   TELEGRAM_BOT_TOKEN: ""
   TELEGRAM_CHATS: "{}"
+  DIGEST_LAG_MINUTES: "0"
 
 x-e2e-topics: &e2e-topics ../tests/e2e/topics_e2e.yaml:/app/config/topics.yaml:ro
 
