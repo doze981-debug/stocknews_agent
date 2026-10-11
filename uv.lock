@@ -17,6 +17,7 @@ members = [
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
     "newsagent-scheduler",
+    "newsagent-store",
     "newsagent-workspace",
 ]
 
@@ -1801,6 +1802,27 @@ requires-dist = [
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "redis" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-store"
+version = "0.1.0"
+source = { editable = "services/store" }
+dependencies = [
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "structlog" },
 ]
 
