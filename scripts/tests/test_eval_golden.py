@@ -1,9 +1,13 @@
 import json
+import sys
 from pathlib import Path
 
-import eval_golden as eg
 import pytest
 from newsagent.contracts.config import load_topics
+
+# scripts/ is not a package: make eval_golden importable.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import eval_golden as eg  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "golden" / "articles.jsonl"
 TOPICS = Path(__file__).resolve().parents[2] / "config" / "topics.yaml"
