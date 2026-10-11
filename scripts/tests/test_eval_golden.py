@@ -7,7 +7,7 @@ from newsagent.contracts.config import load_topics
 
 # scripts/ is not a package: make eval_golden importable.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import eval_golden as eg  # noqa: E402
+import eval_golden as eg
 
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "golden" / "articles.jsonl"
 TOPICS = Path(__file__).resolve().parents[2] / "config" / "topics.yaml"
