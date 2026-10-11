@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from newsagent.api.app import create_app
+from newsagent.common.db import repository as repo
 from newsagent.common.settings import Settings
 from newsagent.contracts import streams
 from newsagent.contracts.config import load_topics
@@ -130,10 +131,10 @@ async def seed(engine, aid, topics, ingested, enriched_at, relevance=None):
         enrichment_version="v1",
         enriched_at=enriched_at,
     )
-    from newsagent.store.service import StoreService
-
-    svc = StoreService(engine)
-    await svc.handle_enriched(e.model_dump(mode="json"))
+    async with engine.begin() as c:
+        await repo.insert_article(c, r)
+        await repo.insert_cluster(c, aid, e.cluster_id, e.is_canonical, r.ingested_at)
+        await repo.insert_enrichment(c, e)
 
 
 @pytest.fixture
@@ -259,3 +260,47 @@ async def test_config_load_error_503(engine, bus, redis):
         assert r.status_code == 503
         r = await c.get("/articles", headers=KEY, params={"tenant": "me"})
         assert r.status_code == 503
+
+
+async def test_replay_partial_and_invalid_ids_404(http, redis):
+    dlq_id = await put_dlq(redis, {"schema_version": 1})
+    ms = dlq_id.split("-")[0]
+    for bad in (ms, "abc", "0-0", "1-2-3"):
+        r = await http.post(f"/dlq/{bad}/replay", headers=KEY)
+        assert r.status_code == 404, bad
+    assert await redis.xlen(streams.DLQ) == 1
+    assert await redis.xlen(streams.JOBS) == 0
+
+
+async def test_replay_unlisted_stream_409(http, redis):
+    dlq_id = await put_dlq(redis, {"a": 1}, stream="evil.stream")
+    r = await http.post(f"/dlq/{dlq_id}/replay", headers=KEY)
+    assert r.status_code == 409
+    assert await redis.xlen(streams.DLQ) == 1
+
+
+async def test_concurrent_replay_publishes_once(http, redis):
+    import asyncio
+
+    dlq_id = await put_dlq(redis, {"schema_version": 1, "k": 1})
+    rs = await asyncio.gather(*(http.post(f"/dlq/{dlq_id}/replay", headers=KEY) for _ in range(5)))
+    assert sorted(r.status_code for r in rs) == [202, 404, 404, 404, 404]
+    assert await redis.xlen(streams.JOBS) == 1
+
+
+async def test_openapi_and_docs_not_public_when_auth_on(http):
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        assert (await http.get(path)).status_code != 200
+
+
+async def test_dlq_requires_key(http):
+    assert (await http.get("/dlq")).status_code == 401
+    assert (await http.post("/dlq/1-0/replay")).status_code == 401
+
+
+async def test_whitespace_key_is_stripped(engine, bus, redis, cfg):
+    app = make_app(engine, bus, redis, cfg, api_key=" secret ")
+    async with client(app) as c:
+        assert (await c.get("/articles", headers=KEY)).status_code == 200
+    with pytest.raises(RuntimeError):
+        make_app(engine, bus, redis, cfg, api_key="  ", env="prod")

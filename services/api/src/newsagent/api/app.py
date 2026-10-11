@@ -1,6 +1,7 @@
 """FastAPI application: article queries, DLQ inspection/replay and manual job triggers."""
 
 import json
+import re
 import secrets
 import uuid
 from collections.abc import Callable
@@ -22,6 +23,10 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 log = structlog.get_logger()
+
+
+_ID_RE = re.compile(r"^\d+-\d+$")
+_REPLAY_STREAMS = {streams.JOBS, streams.RAW, streams.LINKS, streams.ENRICHED, streams.ALERTS}
 
 
 class JobRequest(BaseModel):
@@ -60,18 +65,20 @@ def create_app(
     redis,
     config_loader: Callable[[], TopicsConfig],
 ) -> FastAPI:
-    if settings.env == "prod" and not settings.api_key:
+    api_key = settings.api_key.strip()
+    if settings.env == "prod" and not api_key:
         raise RuntimeError("API_KEY must be set when ENV=prod")
 
-    app = FastAPI(title="newsagent api")
-    auth_enabled = bool(settings.api_key)
+    auth_enabled = bool(api_key)
+    if auth_enabled:  # interactive docs and the schema would otherwise be public
+        app = FastAPI(title="newsagent api", docs_url=None, redoc_url=None, openapi_url=None)
+    else:
+        app = FastAPI(title="newsagent api")
 
     async def require_key(x_api_key: str | None = Header(default=None)) -> None:
         if not auth_enabled:
             return
-        if x_api_key is None or not secrets.compare_digest(
-            x_api_key.encode(), settings.api_key.encode()
-        ):
+        if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
             raise HTTPException(status_code=401, detail="invalid api key")
 
     def load_config() -> TopicsConfig:
@@ -136,20 +143,20 @@ def create_app(
             topic_ids = [t.id for t in config.topics_for_tenant(tenant)]
         if topic_id is not None:
             topic_ids = [topic_id] if topic_ids is None else [t for t in topic_ids if t == topic_id]
-        try:
-            async with engine.connect() as conn:
-                return await repository.query_articles(
-                    conn,
-                    topic_ids=topic_ids,
-                    since=since,
-                    until=until,
-                    as_of=as_of,
-                    enrichment_version=enrichment_version,
-                    canonical_only=canonical_only,
-                    limit=limit,
-                )
-        except ValueError as exc:  # naive datetimes
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        for value in (since, until, as_of):
+            if value is not None and value.tzinfo is None:
+                raise HTTPException(status_code=422, detail="datetime must be timezone-aware (UTC)")
+        async with engine.connect() as conn:
+            return await repository.query_articles(
+                conn,
+                topic_ids=topic_ids,
+                since=since,
+                until=until,
+                as_of=as_of,
+                enrichment_version=enrichment_version,
+                canonical_only=canonical_only,
+                limit=limit,
+            )
 
     @api.get("/dlq")
     async def list_dlq(limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
@@ -158,21 +165,38 @@ def create_app(
 
     @api.post("/dlq/{message_id}/replay", status_code=202)
     async def replay(message_id: str) -> dict[str, str]:
-        entries = await redis.xrange(streams.DLQ, min=message_id, max=message_id, count=1)
-        if not entries:
+        if not _ID_RE.match(message_id):
             raise HTTPException(status_code=404, detail="dlq entry not found")
-        item = _decode_dlq(*entries[0])
+        entries = await redis.xrange(streams.DLQ, min=message_id, max=message_id, count=1)
+        if not entries or _s(entries[0][0]) != message_id:
+            raise HTTPException(status_code=404, detail="dlq entry not found")
+        entry_id, fields = entries[0]
+        item = _decode_dlq(entry_id, fields)
         payload, stream = item["payload"], item["stream"]
-        if not stream or not isinstance(payload, dict) or set(payload) == {"raw"}:
-            raise HTTPException(status_code=409, detail="payload is malformed, cannot replay")
-        # Republish the original payload verbatim (no model revalidation), then drop the entry.
-        await redis.xadd(
-            stream,
-            {DATA_FIELD: json.dumps(payload)},
-            maxlen=streams.MAXLEN,
-            approximate=True,
-        )
-        await redis.xdel(streams.DLQ, message_id)
+        if (
+            stream not in _REPLAY_STREAMS
+            or not isinstance(payload, dict)
+            or set(payload) == {"raw"}
+        ):
+            raise HTTPException(status_code=409, detail="entry cannot be replayed")
+        # Claim the entry first: only the caller whose XDEL succeeds may publish.
+        if not await redis.xdel(streams.DLQ, message_id):
+            raise HTTPException(status_code=404, detail="dlq entry not found")
+        try:
+            # Republish the original payload verbatim (no model revalidation).
+            await redis.xadd(
+                stream,
+                {DATA_FIELD: json.dumps(payload)},
+                maxlen=streams.MAXLEN,
+                approximate=True,
+            )
+        except Exception as exc:
+            log.exception("dlq_replay_publish_failed", message_id=message_id)
+            try:  # best effort: put the entry back so it is not lost
+                await redis.xadd(streams.DLQ, fields, maxlen=streams.MAXLEN, approximate=True)
+            except Exception:
+                log.exception("dlq_replay_restore_failed", message_id=message_id)
+            raise HTTPException(status_code=503, detail="replay failed") from exc
         log.info("dlq_replayed", message_id=message_id, stream=stream)
         return {"replayed": message_id, "stream": stream}
 
