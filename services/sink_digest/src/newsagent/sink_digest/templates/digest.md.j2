@@ -1,0 +1,15 @@
+# News digest {{ tenant }} — {{ window_end.strftime("%Y-%m-%d") }}
+
+Window: {{ window_start.strftime("%Y-%m-%d %H:%M") }} – {{ window_end.strftime("%Y-%m-%d %H:%M") }} UTC
+{% for s in sections %}
+
+## {{ s.description }}
+{% if s.summary %}
+
+{{ s.summary }}
+{% endif %}
+
+{% for i in s["items"] %}
+- [{{ i.title }}]({{ i.url }}) — {{ i.source_domain }} — {{ i.n_sources }} fonti — rilevanza {{ "%.2f"|format(i.relevance) }}
+{% endfor %}
+{% endfor %}
