@@ -21,10 +21,11 @@ from pathlib import Path
 from newsagent.common.simhash import hamming, simhash64
 from newsagent.contracts.config import TopicsConfig, load_topics
 
-MAX_HAMMING = 3  # same threshold as newsagent.enricher.cluster.ClusterIndex
+MAX_HAMMING = 3  # mirrors ClusterIndex's max_distance default (a constructor arg, not importable)
 MIN_CLUSTER_PRECISION = 0.90
 MIN_PRECISION_AT_10 = 0.70
 K = 10
+DEFAULT_MODEL = "anthropic/claude-haiku-4-5"
 
 
 def load_rows(path: Path) -> list[dict]:
@@ -96,12 +97,14 @@ class _NoBudget:
         return 0.0
 
 
-async def _llm_scores(rows: list[dict], config: TopicsConfig) -> dict[str, dict[str, float]]:
+async def _llm_scores(
+    rows: list[dict], config: TopicsConfig, model: str
+) -> dict[str, dict[str, float]]:
     from newsagent.enricher.llm import LlmEnricher
 
     root = Path(__file__).resolve().parents[1]
     enricher = LlmEnricher(
-        "anthropic/claude-haiku-4-5",
+        model,
         None,
         root / "config" / "prompts" / "enrich_v1.md",
         _NoBudget(),
@@ -113,7 +116,9 @@ async def _llm_scores(rows: list[dict], config: TopicsConfig) -> dict[str, dict[
     return out
 
 
-def evaluate(rows: list[dict], config: TopicsConfig, use_llm: bool = False) -> dict:
+def evaluate(
+    rows: list[dict], config: TopicsConfig, use_llm: bool = False, model: str = DEFAULT_MODEL
+) -> dict:
     hashes = {r["id"]: h for r in rows if (h := simhash64(r["title"])) is not None}
     pred = cluster_hashes(hashes)
     pred += [{r["id"]} for r in rows if r["id"] not in hashes]
@@ -122,7 +127,7 @@ def evaluate(rows: list[dict], config: TopicsConfig, use_llm: bool = False) -> d
         true.setdefault(r["cluster"], set()).add(r["id"])
 
     if use_llm:
-        per_article = asyncio.run(_llm_scores(rows, config))
+        per_article = asyncio.run(_llm_scores(rows, config, model))
     else:
         from newsagent.enricher.prefilter import keyword_scores
 
@@ -160,8 +165,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--topics", type=Path, required=True)
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--llm", action="store_true", help="use LlmEnricher instead of keyword baseline")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="LLM model for --llm")
     args = p.parse_args(argv)
-    result = evaluate(load_rows(args.data), load_topics(args.topics), use_llm=args.llm)
+    result = evaluate(
+        load_rows(args.data), load_topics(args.topics), use_llm=args.llm, model=args.model
+    )
     print(json.dumps(result, indent=2))
     return 0 if passes(result) else 1
 

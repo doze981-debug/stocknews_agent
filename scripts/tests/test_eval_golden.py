@@ -69,11 +69,11 @@ def test_golden_set_clusters_perfectly():
     assert result["precision_at_10"] == {"fed-rates": 0.5}
 
 
-def test_main_exit_code_reflects_thresholds(tmp_path, capsys):
+def test_main_exit_code_reflects_thresholds(capsys):
     rc = eg.main(["--topics", str(TOPICS), "--data", str(GOLDEN)])
     out = json.loads(capsys.readouterr().out)
     assert "cluster_pairwise_precision" in out
-    assert rc in (0, 1)
+    assert rc == 1  # synthetic set: P@10 degenerates to base rate 0.5
     assert (rc == 0) == eg.passes(out)
 
 

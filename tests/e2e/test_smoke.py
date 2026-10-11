@@ -24,6 +24,8 @@ TITLES = [
     "E2E Beta: quarterly outlook revised upward",
 ]
 DEADLINE_S = 60
+ALERT_PREFIX = "Alert e2e:"
+DIGEST_PREFIX = "News digest e2e"
 
 
 def poll[T](
@@ -55,12 +57,24 @@ def all_enriched() -> list[dict] | None:
     return done if len(done) >= len(TITLES) else None
 
 
+def messages(prefix: str) -> list[dict]:
+    """Mailpit messages whose subject starts with ``prefix``."""
+    listing = httpx.get(f"{MAILPIT}/api/v1/messages", params={"limit": 200}, timeout=10).json()
+    return [m for m in listing.get("messages", []) if m.get("Subject", "").startswith(prefix)]
+
+
 def test_pipeline_end_to_end():
+    httpx.delete(f"{MAILPIT}/api/v1/messages", timeout=10)  # clean reruns
     r = httpx.post(f"{API}/jobs", json={"topic_id": "e2e"}, headers=HEADERS, timeout=10)
     assert r.status_code == 202
 
     articles = poll(all_enriched, "enriched e2e articles")
     assert {a["title"] for a in articles} >= set(TITLES)
+
+    # One alert per (canonical) article, delivered before the digest.
+    alerts = poll(lambda: len(messages(ALERT_PREFIX)) >= len(TITLES), "alert emails")
+    assert alerts
+    assert len(messages(ALERT_PREFIX)) == len(TITLES)
 
     proc = subprocess.run(
         [
@@ -77,21 +91,22 @@ def test_pipeline_end_to_end():
     )  # fmt: skip
     assert proc.returncode == 0, proc.stderr
 
-    def digest_mail() -> dict | None:
-        listing = httpx.get(f"{MAILPIT}/api/v1/messages", timeout=10).json()
-        messages = listing.get("messages", [])
-        if not messages:
-            return None
-        full = httpx.get(f"{MAILPIT}/api/v1/message/{messages[0]['ID']}", timeout=10).json()
-        return {"count": len(messages), "text": full.get("Text", "") + full.get("HTML", "")}
+    digests = poll(lambda: messages(DIGEST_PREFIX), "digest email in mailpit")
+    assert len(digests) == 1
+    full = httpx.get(f"{MAILPIT}/api/v1/message/{digests[0]['ID']}", timeout=10).json()
+    body = full.get("Text", "") + full.get("HTML", "")
+    assert any(title in body for title in TITLES)
 
-    mail = poll(digest_mail, "digest email in mailpit")
-    assert mail["count"] == 1
-    assert any(title in mail["text"] for title in TITLES)
-
-    # A second job over the same feed must not create duplicates.
+    # A second job over the same feed must not create duplicates or new alerts.
     before = len(enriched_articles())
     r = httpx.post(f"{API}/jobs", json={"topic_id": "e2e"}, headers=HEADERS, timeout=10)
     assert r.status_code == 202
-    time.sleep(15)  # let the job flow through ingestor/enricher/store
-    assert len(enriched_articles()) == before
+    samples: list[int] = []
+
+    def stable() -> bool:
+        samples.append(len(enriched_articles()))
+        return len(samples) >= 2
+
+    poll(stable, "two article-count samples", deadline_s=60, every_s=10)
+    assert samples == [before] * len(samples)
+    assert len(messages(ALERT_PREFIX)) == len(TITLES)
