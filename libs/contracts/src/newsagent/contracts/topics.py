@@ -5,9 +5,11 @@ from __future__ import annotations
 import itertools
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import yaml
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
@@ -194,3 +196,20 @@ class SourceSpec(_Model):
     min_interval_s: int = Field(ge=60)
     status: Literal["active", "degraded", "disabled"] = "active"
     verified: str | None = None
+
+
+def load_sources_seed(path: str | Path) -> list[SourceSpec]:
+    """Load and validate a source catalog seed file (YAML list of SourceSpec).
+
+    Raises ValueError on a non-list document, a malformed entry or duplicate ids.
+    """
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: expected a YAML list of sources")  # noqa: TRY004
+    specs = [SourceSpec.model_validate(item) for item in data]
+    seen: set[str] = set()
+    for spec in specs:
+        if spec.id in seen:
+            raise ValueError(f"{path}: duplicate source id {spec.id!r}")
+        seen.add(spec.id)
+    return specs

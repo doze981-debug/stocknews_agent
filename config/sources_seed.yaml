@@ -1,0 +1,775 @@
+# Verified catalog of official sources (spec 5.2). Every entry was fetched and format-checked on its
+# `verified` date; unverified sources must not be added. Re-check with scripts/verify_sources.py.
+- id: ecb-press
+  name: ECB press releases and speeches
+  domain: ecb.europa.eu
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.ecb.europa.eu/rss/press.html
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - eurozone
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: ecb-blog
+  name: ECB blog
+  domain: ecb.europa.eu
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.ecb.europa.eu/rss/blog.html
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - eurozone
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: ecb-publications
+  name: ECB research publications
+  domain: ecb.europa.eu
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.ecb.europa.eu/rss/pub.html
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - research
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: fed-press-all
+  name: Federal Reserve press releases
+  domain: federalreserve.gov
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.federalreserve.gov/feeds/press_all.xml
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: fed-speeches-testimony
+  name: Federal Reserve speeches and testimony
+  domain: federalreserve.gov
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.federalreserve.gov/feeds/speeches_and_testimony.xml
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: fed-feds-notes
+  name: FEDS Notes
+  domain: federalreserve.gov
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.federalreserve.gov/feeds/feds_notes.xml
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - research
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: fed-working-papers
+  name: Federal Reserve Board working papers
+  domain: federalreserve.gov
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.federalreserve.gov/feeds/working_papers.xml
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - research
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: nyfed-liberty-street
+  name: NY Fed Liberty Street Economics
+  domain: newyorkfed.org
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://libertystreeteconomics.newyorkfed.org/feed/
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - research
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: bis-press-releases
+  name: BIS media releases
+  domain: bis.org
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.bis.org/doclist/all_pressrels.rss
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - regulation
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: bis-fsi-publications
+  name: BIS FSI publications
+  domain: bis.org
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.bis.org/doclist/bis_fsi_publs.rss
+  languages:
+  - en
+  tags:
+  - regulation
+  - banking
+  - research
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: boe-news
+  name: Bank of England news
+  domain: bankofengland.co.uk
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.bankofengland.co.uk/rss/news
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - uk
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: boe-publications
+  name: Bank of England publications
+  domain: bankofengland.co.uk
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.bankofengland.co.uk/rss/publications
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  - research
+  - uk
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: boc-news
+  name: Bank of Canada news and research
+  domain: bankofcanada.ca
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.bankofcanada.ca/feed/
+  languages:
+  - en
+  tags:
+  - macro
+  - central-banks
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: esma-news
+  name: ESMA news
+  domain: esma.europa.eu
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.esma.europa.eu/rss.xml
+  languages:
+  - en
+  tags:
+  - regulation
+  - markets
+  - eurozone
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: eba-news
+  name: EBA news and press
+  domain: eba.europa.eu
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.eba.europa.eu/news-press/news/rss.xml
+  languages:
+  - en
+  tags:
+  - regulation
+  - banking
+  - eurozone
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: fsb-news
+  name: Financial Stability Board news
+  domain: fsb.org
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.fsb.org/feed/
+  languages:
+  - en
+  tags:
+  - regulation
+  - macro
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: sec-press-releases
+  name: SEC press releases
+  domain: sec.gov
+  family: institution
+  authority: official
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.sec.gov/news/pressreleases.rss
+  languages:
+  - en
+  tags:
+  - regulation
+  - markets
+  - us
+  min_interval_s: 1800
+  status: active
+  verified: '2026-10-14'
+- id: arxiv-q-fin
+  name: arXiv q-fin (Quantitative Finance)
+  domain: arxiv.org
+  family: research
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://rss.arxiv.org/rss/q-fin
+  languages:
+  - en
+  tags:
+  - quant
+  - finance
+  - research
+  min_interval_s: 21600
+  status: active
+  verified: '2026-10-14'
+- id: arxiv-cs-ai
+  name: arXiv cs.AI (Artificial Intelligence)
+  domain: arxiv.org
+  family: research
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://rss.arxiv.org/rss/cs.AI
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 21600
+  status: active
+  verified: '2026-10-14'
+- id: arxiv-cs-lg
+  name: arXiv cs.LG (Machine Learning)
+  domain: arxiv.org
+  family: research
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://rss.arxiv.org/rss/cs.LG
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 21600
+  status: active
+  verified: '2026-10-14'
+- id: arxiv-cs-cl
+  name: arXiv cs.CL (Computation and Language)
+  domain: arxiv.org
+  family: research
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://rss.arxiv.org/rss/cs.CL
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 21600
+  status: active
+  verified: '2026-10-14'
+- id: arxiv-econ
+  name: arXiv econ (Economics)
+  domain: arxiv.org
+  family: research
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://rss.arxiv.org/rss/econ
+  languages:
+  - en
+  tags:
+  - macro
+  - research
+  min_interval_s: 21600
+  status: active
+  verified: '2026-10-14'
+- id: ansa-economia
+  name: ANSA Economia
+  domain: ansa.it
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.ansa.it/sito/notizie/economia/economia_rss.xml
+  languages:
+  - it
+  tags:
+  - markets
+  - macro
+  - italy
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: money-it
+  name: Money.it
+  domain: money.it
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.money.it/spip.php?page=backend
+  languages:
+  - it
+  tags:
+  - markets
+  - personal-finance
+  - italy
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: hdblog
+  name: HDblog
+  domain: hdblog.it
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.hdblog.it/feed/
+  languages:
+  - it
+  tags:
+  - tech
+  - consumer-tech
+  - italy
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: investing-com-news
+  name: Investing.com news
+  domain: investing.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.investing.com/rss/news.rss
+  languages:
+  - en
+  tags:
+  - markets
+  - macro
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: coindesk
+  name: CoinDesk
+  domain: coindesk.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.coindesk.com/arc/outboundfeeds/rss/
+  languages:
+  - en
+  tags:
+  - crypto
+  - markets
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: techcrunch
+  name: TechCrunch
+  domain: techcrunch.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://techcrunch.com/feed/
+  languages:
+  - en
+  tags:
+  - tech
+  - ai
+  - startups
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: mit-technology-review
+  name: MIT Technology Review
+  domain: technologyreview.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.technologyreview.com/feed/
+  languages:
+  - en
+  tags:
+  - tech
+  - ai
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: hacker-news-front
+  name: Hacker News front page
+  domain: news.ycombinator.com
+  family: press
+  authority: aggregator
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://hnrss.org/frontpage
+  languages:
+  - en
+  tags:
+  - tech
+  - ai
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: openai-news
+  name: OpenAI news
+  domain: openai.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://openai.com/news/rss.xml
+  languages:
+  - en
+  tags:
+  - ai
+  - llm
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: deepmind-blog
+  name: Google DeepMind blog
+  domain: deepmind.google
+  family: press
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://deepmind.google/blog/rss.xml
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: google-research-blog
+  name: Google Research blog
+  domain: research.google
+  family: press
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://research.google/blog/rss/
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: microsoft-research-blog
+  name: Microsoft Research blog
+  domain: microsoft.com
+  family: press
+  authority: research
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://www.microsoft.com/en-us/research/feed/
+  languages:
+  - en
+  tags:
+  - ai
+  - research
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: huggingface-blog
+  name: Hugging Face blog
+  domain: huggingface.co
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://huggingface.co/blog/feed.xml
+  languages:
+  - en
+  tags:
+  - ai
+  - llm
+  - open-source
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: aws-ml-blog
+  name: AWS Machine Learning blog
+  domain: aws.amazon.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://aws.amazon.com/blogs/machine-learning/feed/
+  languages:
+  - en
+  tags:
+  - ai
+  - cloud
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: quantocracy
+  name: Quantocracy
+  domain: quantocracy.com
+  family: press
+  authority: aggregator
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - http://feeds.feedburner.com/Quantocracy
+  languages:
+  - en
+  tags:
+  - quant
+  - trading
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: alpha-architect
+  name: Alpha Architect
+  domain: alphaarchitect.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://alphaarchitect.com/feed/
+  languages:
+  - en
+  tags:
+  - quant
+  - factor-investing
+  - finance
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: robot-wealth
+  name: Robot Wealth
+  domain: robotwealth.com
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - https://robotwealth.com/feed/
+  languages:
+  - en
+  tags:
+  - quant
+  - trading
+  min_interval_s: 900
+  status: active
+  verified: '2026-10-14'
+- id: sec-edgar-submissions
+  name: SEC EDGAR filings (8-K, 10-Q, 10-K)
+  domain: sec.gov
+  family: filing
+  authority: official
+  access: api
+  provider: edgar
+  config:
+    url: https://data.sec.gov/submissions/CIK0000320193.json
+    expect: filings.recent
+    forms:
+    - 8-K
+    - 10-Q
+    - 10-K
+    note: url is a sample CIK used for verification; the edgar provider substitutes the topic CIK and
+      sends SEC_USER_AGENT
+  languages:
+  - en
+  tags:
+  - filings
+  - markets
+  - us
+  min_interval_s: 1800
+  status: disabled
+  verified: '2026-10-14'
+- id: eurlex-publications-sparql
+  name: EUR-Lex / Publications Office SPARQL
+  domain: europa.eu
+  family: filing
+  authority: official
+  access: api
+  provider: eurlex
+  config:
+    url: https://publications.europa.eu/webapi/rdf/sparql
+    expect: reachable
+    note: SPARQL endpoint reachable; query set defined by the eurlex provider
+  languages:
+  - en
+  tags:
+  - filings
+  - regulation
+  - eurozone
+  min_interval_s: 1800
+  status: disabled
+  verified: '2026-10-14'

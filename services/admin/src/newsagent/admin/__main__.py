@@ -13,10 +13,12 @@ from newsagent.common import auth
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.db.engine import create_engine
 from newsagent.common.settings import get_settings
+from newsagent.contracts.topics import load_sources_seed
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 ADMIN_EMAIL = "admin@local"
 MIN_KEY_LEN = 24
+DEFAULT_SEED = "config/sources_seed.yaml"
 
 Handler = Callable[[AsyncEngine, argparse.Namespace], Awaitable[int]]
 
@@ -75,12 +77,25 @@ async def cmd_bootstrap(engine: AsyncEngine, args: argparse.Namespace) -> int:
     return 0
 
 
-# Subcommand -> coroutine. seed-sources and import-yaml are registered here by later tasks.
+async def cmd_seed_sources(engine: AsyncEngine, args: argparse.Namespace) -> int:
+    try:
+        specs = load_sources_seed(args.file)
+    except (OSError, ValueError) as exc:  # includes pydantic and YAML errors
+        return _err(f"cannot load {args.file}: {exc}")
+    async with engine.begin() as conn:
+        for spec in specs:
+            await tr.upsert_source(conn, spec, created_by="seed")
+    print(f"seeded {len(specs)} sources from {args.file}", file=sys.stderr)
+    return 0
+
+
+# Subcommand -> coroutine. import-yaml is registered here by a later task.
 COMMANDS: dict[str, Handler] = {
     "create-user": cmd_create_user,
     "create-key": cmd_create_key,
     "add-channel": cmd_add_channel,
     "bootstrap": cmd_bootstrap,
+    "seed-sources": cmd_seed_sources,
 }
 
 
@@ -97,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", required=True, choices=["telegram", "email"])
     p.add_argument("--address", required=True)
     sub.add_parser("bootstrap", help="create the admin user from ADMIN_API_KEY if no user exists")
+    p = sub.add_parser("seed-sources", help="import the verified source catalog (idempotent)")
+    p.add_argument("--file", default=DEFAULT_SEED, help=f"seed file (default {DEFAULT_SEED})")
     return parser
 
 
