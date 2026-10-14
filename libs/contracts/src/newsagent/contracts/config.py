@@ -106,7 +106,7 @@ class TopicConfig(BaseModel):
     entities: list[str] = Field(default_factory=list)
     trusted_domains: list[str] = Field(default_factory=list)
     languages: list[str]
-    schedule: str
+    schedule: str = "*/15 * * * *"
     alert_threshold: float = Field(ge=0, le=1)
     alerts_per_hour: int = Field(ge=1)
     digest_min_relevance: float = Field(ge=0, le=1)

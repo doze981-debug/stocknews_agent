@@ -31,6 +31,38 @@ class FetchJob(_Event):
     requested_at: UtcDatetime
 
 
+class FetchJobV2(BaseModel):
+    """Source-centric fetch job: one fetch serves every topic in `topic_ids`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[2] = 2
+    job_id: str
+    provider: str
+    source_id: str | None = None
+    topic_ids: list[str] = Field(min_length=1)
+    params: dict[str, Any]
+    requested_at: UtcDatetime
+
+
+def parse_fetch_job(payload: dict[str, Any]) -> FetchJobV2:
+    """Parse a v1 or v2 fetch job payload into FetchJobV2."""
+    version = payload.get("schema_version", 1)
+    if version == 2:
+        return FetchJobV2.model_validate(payload)
+    if version == 1:
+        v1 = FetchJob.model_validate(payload)
+        return FetchJobV2(
+            job_id=v1.job_id,
+            provider=v1.provider,
+            source_id=None,
+            topic_ids=[v1.topic_id],
+            params=v1.params,
+            requested_at=v1.requested_at,
+        )
+    raise ValueError(f"unsupported fetch job schema_version {version!r}")
+
+
 class RawArticle(_Event):
     article_id: str  # sha256(canonical_url)[:32]
     topic_ids: list[str]
@@ -42,12 +74,14 @@ class RawArticle(_Event):
     published_at: UtcDatetime | None  # declared by the source: NOT reliable
     ingested_at: UtcDatetime  # UTC, our own clock
     provider_payload: dict[str, Any]
+    profile_versions: dict[str, int] = Field(default_factory=dict)  # topic_id -> profile version
 
 
 class TopicLink(_Event):
     article_id: str
     topic_id: str
     linked_at: UtcDatetime
+    profile_version: int | None = None
 
 
 class Entity(_Event):
@@ -87,3 +121,23 @@ class DeadLetter(_Event):
     error: str
     attempts: int
     failed_at: UtcDatetime
+
+
+class TopicEvent(_Event):
+    topic_id: str
+    owner_id: str  # user UUID as string
+    op: Literal["created", "updated", "paused", "deleted", "profile_activated"]
+    version: int | None
+    at: UtcDatetime
+
+
+class ProfileRequest(_Event):
+    topic_id: str
+    reason: Literal["create", "regenerate"]
+    requested_at: UtcDatetime
+    attempt: int = 0
+
+
+class ReportRequest(_Event):
+    topic_id: str
+    scheduled_at: UtcDatetime
