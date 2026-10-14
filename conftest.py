@@ -104,7 +104,11 @@ async def conn(engine) -> AsyncIterator["AsyncConnection"]:  # noqa: F821
 
     async with engine.connect() as c:
         await c.execute(
-            text("TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries")
+            text(
+                "TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries, "
+                "users, api_keys, user_channels, topics, topic_profiles, sources, "
+                "topic_sources, source_fetches, topic_runs, reports, report_items, feedback"
+            )
         )
         await c.commit()
         try:

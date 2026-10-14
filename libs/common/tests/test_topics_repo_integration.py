@@ -1,0 +1,266 @@
+import asyncio
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from newsagent.common.db import repository as repo
+from newsagent.common.db import topics_repo as tr
+from newsagent.contracts.events import RawArticle
+from newsagent.contracts.topics import SourceSpec, TopicProfile
+from sqlalchemy import text
+
+pytestmark = pytest.mark.integration
+
+T = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+
+def profile() -> TopicProfile:
+    return TopicProfile(
+        description="d",
+        languages=["en"],
+        queries={"en": ["alpha beta", "gamma delta", "epsilon zeta"]},
+        keywords_must_any=["alpha", "beta", "gamma", "delta", "epsilon"],
+    )
+
+
+def topic_row(owner, tid="t-1abc", **kw) -> tr.TopicRow:
+    base = {
+        "id": tid,
+        "owner_id": owner,
+        "subject": "some subject",
+        "status": "active",
+        "report_every": "1d",
+        "fetch_every_s": 3600,
+        "created_at": T,
+        "updated_at": T,
+    }
+    base.update(kw)
+    return tr.TopicRow(**base)
+
+
+def spec(sid="s1", access="rss", **kw) -> SourceSpec:
+    return SourceSpec(
+        id=sid,
+        name=sid,
+        domain="example.com",
+        family="press",
+        authority="press",
+        access=access,
+        provider="rss",
+        min_interval_s=900,
+        **kw,
+    )
+
+
+async def test_profile_versions_increment_and_activate(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await tr.upsert_source(conn, spec("s1"), "seed")
+    v1 = await tr.insert_profile(conn, "t-1abc", profile(), "d1", None, "profiler", {"ok": True})
+    v2 = await tr.insert_profile(conn, "t-1abc", profile(), "d2", "why", "user", {})
+    assert (v1, v2) == (1, 2)
+    assert await tr.get_active_profile(conn, "t-1abc") is None
+    await tr.activate_profile(conn, "t-1abc", 2, ["s1"])
+    active = await tr.get_active_profile(conn, "t-1abc")
+    assert active is not None and active.version == 2 and active.description == "d2"
+    assert active.profile == profile() and active.rationale == "why"
+    t = await tr.get_topic(conn, "t-1abc", None)
+    assert t is not None and t.active_profile_version == 2
+    n = (
+        await conn.execute(
+            text("SELECT count(*) FROM topic_sources WHERE topic_id='t-1abc' AND profile_version=2")
+        )
+    ).scalar_one()
+    assert n == 1
+
+
+async def test_get_topic_owner_isolation(conn):
+    a = await tr.create_user(conn, "a@example.com")
+    b = await tr.create_user(conn, "b@example.com")
+    await tr.insert_topic(conn, topic_row(a.id))
+    assert await tr.get_topic(conn, "t-1abc", b.id) is None
+    assert (await tr.get_topic(conn, "t-1abc", a.id)).id == "t-1abc"
+    assert (await tr.get_topic(conn, "t-1abc", None)).id == "t-1abc"
+    assert await tr.list_topics(conn, b.id) == []
+    assert len(await tr.list_topics(conn, a.id, {"active"})) == 1
+    assert await tr.list_topics(conn, a.id, {"paused"}) == []
+    await tr.update_topic(conn, "t-1abc", status="paused")
+    t = await tr.get_topic(conn, "t-1abc", a.id)
+    assert t.status == "paused" and t.updated_at > T
+
+
+async def fetch(conn, sid, at, status="error", n=0):
+    return await tr.record_source_fetch(
+        conn, sid, at, at + timedelta(seconds=1), status, n, "boom" if status == "error" else None
+    )
+
+
+async def test_record_source_fetch_degraded_after_5_failures(conn):
+    await tr.upsert_source(conn, spec("s1"), "seed")
+    now = datetime.now(UTC)
+    for i in range(4):
+        assert await fetch(conn, "s1", now + timedelta(seconds=i)) == "active"
+    assert await fetch(conn, "s1", now + timedelta(seconds=5)) == "degraded"
+    row = (await tr.get_sources(conn, ["s1"]))[0]
+    assert row.status == "degraded" and row.consecutive_failures == 5
+
+
+async def test_scrape_source_degraded_after_24h_empty(conn):
+    await tr.upsert_source(conn, spec("sc", access="scrape"), "seed")
+    created = (await tr.get_sources(conn, ["sc"]))[0].created_at
+    # never non-empty, but younger than 24h: stays active
+    assert await fetch(conn, "sc", created + timedelta(hours=1), "ok", 0) == "active"
+    # never non-empty and older than 24h: degraded
+    assert await fetch(conn, "sc", created + timedelta(hours=25), "ok", 0) == "degraded"
+    # non-scrape sources are not subject to the rule
+    await tr.upsert_source(conn, spec("r"), "seed")
+    created_r = (await tr.get_sources(conn, ["r"]))[0].created_at
+    assert await fetch(conn, "r", created_r + timedelta(hours=30), "ok", 0) == "active"
+
+
+async def test_scrape_degraded_relative_to_last_nonempty(conn):
+    await tr.upsert_source(conn, spec("sc", access="scrape"), "seed")
+    assert await fetch(conn, "sc", T, "ok", 3) == "active"
+    assert await fetch(conn, "sc", T + timedelta(hours=23), "ok", 0) == "active"
+    assert await fetch(conn, "sc", T + timedelta(hours=25), "ok", 0) == "degraded"
+
+
+async def test_source_recovers_on_nonempty_success(conn):
+    await tr.upsert_source(conn, spec("s1"), "seed")
+    now = datetime.now(UTC)
+    for i in range(5):
+        await fetch(conn, "s1", now + timedelta(seconds=i))
+    # empty success does not recover
+    assert await fetch(conn, "s1", now + timedelta(seconds=10), "ok", 0) == "degraded"
+    assert await fetch(conn, "s1", now + timedelta(seconds=20), "ok", 2) == "active"
+    row = (await tr.get_sources(conn, ["s1"]))[0]
+    assert row.consecutive_failures == 0 and row.last_nonempty_at is not None
+    assert row.last_success_at is not None
+
+
+async def test_disabled_source_stays_disabled(conn):
+    await tr.upsert_source(conn, spec("s1", status="disabled"), "seed")
+    assert await fetch(conn, "s1", T, "ok", 5) == "disabled"
+    assert [s.id for s in await tr.list_sources(conn, {"disabled"})] == ["s1"]
+    assert await tr.list_sources(conn, {"active"}) == []
+
+
+async def test_report_idempotent_same_window(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await conn.execute(
+        text(
+            "INSERT INTO articles VALUES ('a1','https://e.com/1','e.com','rss','t',NULL,NULL,now(),'{}')"
+        )
+    )
+
+    def report() -> tr.ReportRow:
+        return tr.ReportRow(
+            id=uuid4(),
+            topic_id="t-1abc",
+            owner_id=user.id,
+            window_start=T - timedelta(days=1),
+            window_end=T,
+            status="sent",
+            n_items=1,
+            summary="s",
+            content_md="md",
+            content_html="<p>x</p>",
+            created_at=T,
+        )
+
+    assert await tr.insert_report(conn, report(), [(1, "a1", 0.9, "main")]) is True
+    assert await tr.insert_report(conn, report(), [(1, "a1", 0.9, "main")]) is False
+    n = (await conn.execute(text("SELECT count(*) FROM report_items"))).scalar_one()
+    assert n == 1
+    reports = await tr.list_reports(conn, "t-1abc", 10)
+    assert len(reports) == 1 and reports[0].window_end == T
+
+
+async def test_feedback_upsert_last_vote_wins(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await tr.upsert_feedback(conn, user.id, "t-1abc", "a1", 1, "email")
+    await tr.upsert_feedback(conn, user.id, "t-1abc", "a1", -1, "api")
+    rows = (await conn.execute(text("SELECT vote, source FROM feedback"))).all()
+    assert rows == [(-1, "api")]
+
+
+async def test_users_keys_channels(conn):
+    assert await tr.count_users(conn) == 0
+    u = await tr.create_user(conn, "a@example.com", role="admin")
+    assert u.role == "admin" and u.max_active_topics == 20 and u.llm_daily_budget_usd == 2.0
+    assert await tr.count_users(conn) == 1
+    await tr.add_api_key(conn, u.id, "abcd1234", "hash1")
+    assert (await tr.get_user_by_key_hash(conn, "hash1")).id == u.id
+    assert await tr.get_user_by_key_hash(conn, "nope") is None
+    await conn.execute(text("UPDATE api_keys SET revoked_at = now()"))
+    assert await tr.get_user_by_key_hash(conn, "hash1") is None
+    await tr.add_channel(conn, u.id, "email", "a@example.com", True)
+    await tr.add_channel(conn, u.id, "telegram", "42", False)
+    assert sorted(await tr.list_channels(conn, u.id)) == [
+        ("email", "a@example.com"),
+        ("telegram", "42"),
+    ]
+
+
+async def test_topic_run(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await tr.add_topic_run(conn, "t-1abc", "report", T, T, "ok", {"n": 1})
+    assert (await conn.execute(text("SELECT count(*) FROM topic_runs"))).scalar_one() == 1
+
+
+async def test_insert_article_writes_profile_version(conn):
+    r = RawArticle(
+        article_id="a1",
+        topic_ids=["t1", "t2"],
+        provider="rss",
+        source_domain="example.com",
+        url="https://example.com/a1",
+        title="x",
+        summary=None,
+        published_at=None,
+        ingested_at=T,
+        provider_payload={},
+        profile_versions={"t1": 3},
+    )
+    await repo.insert_article(conn, r)
+    rows = dict(
+        (await conn.execute(text("SELECT topic_id, profile_version FROM article_topics"))).all()
+    )
+    assert rows == {"t1": 3, "t2": None}
+    # conflicting link keeps the existing version, fills only when missing
+    await repo.add_article_topic(conn, "a1", "t1", T, profile_version=9)
+    await repo.add_article_topic(conn, "a1", "t2", T, profile_version=4)
+    await repo.add_article_topic(conn, "a1", "t3", T)
+    rows = dict(
+        (await conn.execute(text("SELECT topic_id, profile_version FROM article_topics"))).all()
+    )
+    assert rows == {"t1": 3, "t2": 4, "t3": None}
+
+
+async def test_migration_roundtrip(pg_url):
+    from alembic import command
+    from alembic.config import Config
+
+    root = Path(__file__).resolve().parents[3]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    prev = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = pg_url
+
+    def roundtrip() -> None:  # env.py calls asyncio.run: needs a thread without a running loop
+        command.downgrade(cfg, "-1")
+        command.upgrade(cfg, "head")
+        command.check(cfg)
+
+    try:
+        await asyncio.to_thread(roundtrip)
+    finally:
+        if prev is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev

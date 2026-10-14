@@ -48,14 +48,25 @@ class ArticleView(BaseModel):
     sentiment: float | None
 
 
-def _link_stmt(links: list[tuple[str, str, datetime]]):
-    """Upsert topic links; on conflict the EARLIEST linked_at wins (order-independent)."""
+def _link_stmt(links: list[tuple[str, str, datetime, int | None]]):
+    """Upsert topic links; on conflict the EARLIEST linked_at wins (order-independent).
+
+    `profile_version` keeps the existing value and only fills it when still NULL.
+    """
     ins = pg_insert(article_topics).values(
-        [{"article_id": a, "topic_id": t, "linked_at": ts} for a, t, ts in links]
+        [
+            {"article_id": a, "topic_id": t, "linked_at": ts, "profile_version": pv}
+            for a, t, ts, pv in links
+        ]
     )
     return ins.on_conflict_do_update(
         index_elements=["article_id", "topic_id"],
-        set_={"linked_at": func.least(article_topics.c.linked_at, ins.excluded.linked_at)},
+        set_={
+            "linked_at": func.least(article_topics.c.linked_at, ins.excluded.linked_at),
+            "profile_version": func.coalesce(
+                article_topics.c.profile_version, ins.excluded.profile_version
+            ),
+        },
     )
 
 
@@ -80,17 +91,26 @@ async def insert_article(conn: AsyncConnection, raw: RawArticle) -> bool:
     inserted = (await conn.execute(stmt)).first() is not None
     if raw.topic_ids:
         await conn.execute(
-            _link_stmt([(raw.article_id, t, raw.ingested_at) for t in raw.topic_ids])
+            _link_stmt(
+                [
+                    (raw.article_id, t, raw.ingested_at, raw.profile_versions.get(t))
+                    for t in raw.topic_ids
+                ]
+            )
         )
     return inserted
 
 
 async def add_article_topic(
-    conn: AsyncConnection, article_id: str, topic_id: str, linked_at: datetime
+    conn: AsyncConnection,
+    article_id: str,
+    topic_id: str,
+    linked_at: datetime,
+    profile_version: int | None = None,
 ) -> None:
     """Link a topic; the earliest link wins (earliest linked_at wins)."""
     _require_aware("linked_at", linked_at)
-    await conn.execute(_link_stmt([(article_id, topic_id, linked_at)]))
+    await conn.execute(_link_stmt([(article_id, topic_id, linked_at, profile_version)]))
 
 
 async def insert_cluster(
