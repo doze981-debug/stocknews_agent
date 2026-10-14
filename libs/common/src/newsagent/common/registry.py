@@ -7,7 +7,8 @@ through `news.topics` events (XREAD from "$") and a periodic reload that recover
 
 import asyncio
 import contextlib
-from collections.abc import Iterator, Mapping
+import hashlib
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 log = structlog.get_logger(__name__)
 
+_TIER = {"aggregator": 0, "press": 1, "research": 2, "official": 3}
 ALERTS_PER_HOUR = 5
 LISTEN_BLOCK_MS = 5000
 KINDS = ("telegram", "email")
@@ -37,12 +39,15 @@ KINDS = ("telegram", "email")
 class AddressBook(Mapping[str, str]):
     """Live view of channel name -> address for one kind (static settings + verified DB)."""
 
-    def __init__(self, static: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self, static: Mapping[str, str] | None, db_view: Callable[[], Mapping[str, str]]
+    ) -> None:
         self._static: dict[str, str] = dict(static or {})
-        self._db: dict[str, str] = {}
+        self._db_view = db_view  # reads the registry's current (immutable) snapshot
 
-    def _replace_db(self, db: dict[str, str]) -> None:
-        self._db = db  # single assignment: readers see the old or the new map, never a mix
+    @property
+    def _db(self) -> Mapping[str, str]:
+        return self._db_view()
 
     def __getitem__(self, name: str) -> str:
         db = self._db
@@ -83,6 +88,12 @@ def _provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[s
     return out
 
 
+def channel_name(user_id: Any, kind: str, address: str) -> str:
+    """Stable channel name: a pure function of the channel, never of its position."""
+    digest = hashlib.sha256(f"{kind}:{address}".encode()).hexdigest()[:6]
+    return f"u{user_id.hex[:8]}{digest}"
+
+
 def _dedup(values: list[str]) -> list[str]:
     return list(dict.fromkeys(values))
 
@@ -119,6 +130,12 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
 
     official: dict[tuple[str, int], list[str]] = {}
     authorities: dict[str, str] = {}
+    for domain, authority in (
+        await conn.execute(select(sources.c.domain, sources.c.authority))
+    ).all():
+        d = domain.lower()
+        if _TIER.get(authority, -1) > _TIER.get(authorities.get(d, ""), -1):
+            authorities[d] = authority
     src_rows = (
         await conn.execute(
             select(
@@ -136,7 +153,6 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
         if active_versions.get(topic_id) != version:
             continue
         domain = domain.lower()
-        authorities.setdefault(domain, authority)
         if authority == "official":
             official.setdefault((topic_id, version), []).append(domain)
 
@@ -144,17 +160,17 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
     owners: dict[str, str] = {}
     versions: dict[str, int] = {}
     for r in rows:
-        profile = TopicProfile.model_validate(r["profile"])
         tid, version = r["id"], r["active_profile_version"]
-        owner = str(r["owner_id"])
-        owners[tid] = owner
-        versions[tid] = version
-        queries = _dedup([q for lang in profile.languages for q in profile.queries.get(lang, [])])
-        trusted = _dedup(
-            [*profile.trusted_domains, *profile.domains, *official.get((tid, version), [])]
-        )
-        topic_configs.append(
-            TopicConfig(
+        try:
+            profile = TopicProfile.model_validate(r["profile"])
+            owner = str(r["owner_id"])
+            queries = _dedup(
+                [q for lang in profile.languages for q in profile.queries.get(lang, [])]
+            )
+            trusted = _dedup(
+                [*profile.trusted_domains, *profile.domains, *official.get((tid, version), [])]
+            )
+            cfg = TopicConfig(
                 id=tid,
                 tenant=owner,
                 description=r["description"],
@@ -169,7 +185,12 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
                 digest_min_relevance=float(r["report_min_relevance"]),
                 providers=_provider_map(profile, r["fetch_every_s"]),
             )
-        )
+        except Exception:
+            log.exception("registry_topic_skipped", topic_id=tid)
+            continue
+        topic_configs.append(cfg)
+        owners[tid] = owner
+        versions[tid] = version
 
     tenant_ids = list(dict.fromkeys(owners.values()))
     channel_rows = (
@@ -184,14 +205,27 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
     ).all()
     addresses: dict[str, dict[str, str]] = {k: {} for k in KINDS}
     alert_channels: dict[str, list[str]] = {}
-    counters: dict[tuple[Any, str], int] = {}
+    name_owner: dict[tuple[str, str], Any] = {}
     for user_id, kind, address, verified in channel_rows:
         if kind not in addresses or not verified:
             continue
-        n = counters[(user_id, kind)] = counters.get((user_id, kind), 0) + 1
-        name = f"u{user_id.hex[:8]}{n}"
-        addresses[kind][name] = address
-        alert_channels.setdefault(str(user_id), []).append(f"{kind}:{name}")
+        try:
+            name = channel_name(user_id, kind, address)
+            taken = addresses[kind].get(name)
+            if taken is not None and taken != address:
+                log.error(
+                    "registry_channel_name_collision",
+                    name=name,
+                    kind=kind,
+                    dropped_user_id=str(user_id),
+                    kept_user_id=str(name_owner[(kind, name)]),
+                )
+                continue
+            addresses[kind][name] = address
+            name_owner[(kind, name)] = user_id
+            alert_channels.setdefault(str(user_id), []).append(f"{kind}:{name}")
+        except Exception:
+            log.exception("registry_channel_skipped", user_id=str(user_id), kind=kind)
 
     tenants = [TenantConfig(id=t, alert_channels=alert_channels.get(t, [])) for t in tenant_ids]
     config = TopicsConfig(tenants=tenants, topics=topic_configs, provider_limits=dict(limits))
@@ -213,7 +247,10 @@ class TopicRegistry:
         self._limits = dict(provider_limits)
         self._reload_every_s = reload_every_s
         static = static_addresses or {}
-        self._books = {k: AddressBook(static.get(k)) for k in KINDS}
+        self._books = {
+            k: AddressBook(static.get(k), lambda k=k: self._snap.addresses.get(k, {}))
+            for k in KINDS
+        }
         self._snap = _Snapshot(TopicsConfig(tenants=[], topics=[], provider_limits=self._limits))
         self._tasks: list[asyncio.Task[None]] = []
         self._refresh_lock = asyncio.Lock()
@@ -240,8 +277,6 @@ class TopicRegistry:
         async with self._refresh_lock:
             async with self._engine.connect() as conn:
                 snap = await _build_snapshot(conn, self._limits)
-            for kind, book in self._books.items():
-                book._replace_db(snap.addresses.get(kind, {}))
             self._snap = snap  # atomic swap
 
     async def start(self) -> None:
@@ -286,6 +321,7 @@ class TopicRegistry:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                # A failed refresh is recovered by the periodic reload.
                 log.exception("registry_listener_error")
                 await asyncio.sleep(1)
 

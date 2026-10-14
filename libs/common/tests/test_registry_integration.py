@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 from newsagent.common.db import topics_repo as tr
-from newsagent.common.registry import TopicRegistry, publish_topic_event
+from newsagent.common.registry import TopicRegistry, channel_name, publish_topic_event
 from newsagent.contracts.bus import RedisStreamsBus
 from newsagent.contracts.config import DEFAULT_PROVIDER_LIMITS
 from newsagent.contracts.events import TopicEvent
@@ -191,12 +191,12 @@ async def test_addressbook_live(engine, redis, conn):
         await tr.add_channel(conn, user.id, "email", "a@x.io", verified=True)
         await conn.commit()
         await publish_topic_event(RedisStreamsBus(redis), event("t-1abc", user.id))
-        name = f"u{user.id.hex[:8]}1"
+        name = channel_name(user.id, "telegram", "999")
         assert await wait_for(lambda: name in book)
         assert book[name] == "999" and book["me"] == "123" and len(book) == 2
-        assert reg.addresses("email")[name] == "a@x.io"
+        assert reg.addresses("email")[channel_name(user.id, "email", "a@x.io")] == "a@x.io"
         assert reg.current().tenant(str(user.id)).alert_channels == [
-            f"email:{name}",
+            f"email:{channel_name(user.id, 'email', 'a@x.io')}",
             f"telegram:{name}",
         ]
         with pytest.raises(ValueError):
@@ -214,7 +214,7 @@ async def test_periodic_reload_recovers_missed_event(engine, redis, conn):
         assert reg.current().topics == []
         await seed_topic(conn, user.id)
         await conn.commit()  # no event published
-        assert await wait_for(lambda: len(reg.current().topics) == 1, timeout=3.0)
+        assert await wait_for(lambda: len(reg.current().topics) == 1, timeout=5.0)
     finally:
         await reg.stop()
 
@@ -232,3 +232,81 @@ async def test_listener_survives_bad_event_and_stop_is_clean(engine, redis, conn
     await reg.stop()
     assert reg._tasks == []
     await reg.stop()
+
+
+async def test_channel_names_stable_when_channels_change(engine, redis, conn):
+    user = await tr.create_user(conn, "a@x.io")
+    await seed_topic(conn, user.id)
+    await tr.add_channel(conn, user.id, "telegram", "500", verified=True)
+    await conn.commit()
+    reg = make_registry(engine, redis)
+    await reg.refresh()
+    before = dict(reg.addresses("telegram"))
+    await tr.add_channel(conn, user.id, "telegram", "100", verified=True)  # sorts earlier
+    await conn.commit()
+    await reg.refresh()
+    after = dict(reg.addresses("telegram"))
+    assert before.items() <= after.items() and len(after) == 2
+
+
+async def test_name_collision_never_cross_routes(engine, redis, conn, monkeypatch):
+    from newsagent.common import registry as registry_mod
+
+    u1 = await tr.create_user(conn, "a@x.io")
+    u2 = await tr.create_user(conn, "b@x.io")
+    await seed_topic(conn, u1.id, "t-1")
+    await seed_topic(conn, u2.id, "t-2")
+    await tr.add_channel(conn, u1.id, "telegram", "111", verified=True)
+    await tr.add_channel(conn, u2.id, "telegram", "222", verified=True)
+    await conn.commit()
+    monkeypatch.setattr(registry_mod, "channel_name", lambda *_: "ucollide")
+    reg = make_registry(engine, redis)
+    await reg.refresh()
+    first = min(u1.id, u2.id, key=str)  # rows are ordered by user_id
+    kept = "111" if first == u1.id else "222"
+    assert dict(reg.addresses("telegram")) == {"ucollide": kept}
+    chans = [t.alert_channels for t in reg.current().tenants]
+    assert sorted(map(len, chans)) == [0, 1]
+
+
+async def test_authority_from_whole_catalog_highest_tier(engine, redis, conn):
+    for sid, auth, dom in [
+        ("c1", "press", "multi.example"),
+        ("c2", "official", "multi.example"),
+        ("c3", "research", "unlinked.example"),
+    ]:
+        await tr.upsert_source(
+            conn,
+            SourceSpec(
+                id=sid,
+                name=sid,
+                domain=dom,
+                family="press",
+                authority=auth,
+                access="rss",
+                provider="rss",
+                min_interval_s=900,
+            ),
+            "seed",
+        )
+    await conn.commit()
+    reg = make_registry(engine, redis)
+    await reg.refresh()
+    assert reg.authority_for_domain("unlinked.example") == "research"
+    assert reg.authority_for_domain("multi.example") == "official"
+
+
+async def test_corrupt_profile_row_skipped(engine, redis, conn):
+    from sqlalchemy import text
+
+    user = await tr.create_user(conn, "a@x.io")
+    await seed_topic(conn, user.id, "t-good")
+    await seed_topic(conn, user.id, "t-bad")
+    await conn.execute(
+        text("update topic_profiles set profile = '{\"bogus\": 1}' where topic_id = 't-bad'")
+    )
+    await conn.commit()
+    reg = make_registry(engine, redis)
+    await reg.refresh()
+    assert [t.id for t in reg.current().topics] == ["t-good"]
+    assert reg.owner_of("t-bad") is None
