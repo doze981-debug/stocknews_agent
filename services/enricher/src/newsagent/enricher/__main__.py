@@ -4,11 +4,11 @@ import asyncio
 import contextlib
 import socket
 
-import httpx
 import structlog
 from newsagent.common.budget import LlmBudget
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
+from newsagent.common.netguard import make_http_client
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
@@ -48,11 +48,7 @@ async def main() -> None:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)
     config = load_topics(settings.topics_path, known_provider_names())
-    http = httpx.AsyncClient(
-        timeout=settings.http_timeout_s,
-        follow_redirects=True,
-        headers={"User-Agent": "newsagent/0.1"},
-    )
+    http = make_http_client(settings)
     budget = LlmBudget(redis, settings.llm_daily_budget_usd)
     llm = LlmEnricher(
         settings.llm_model,

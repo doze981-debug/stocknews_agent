@@ -18,3 +18,8 @@ DEDUP_NEAR = Counter("dedup_near", "Near duplicates detected")
 MESSAGES_PROCESSED = Counter(
     "messages_processed", "Stream messages processed", ["stream", "result"]
 )
+NETGUARD_BLOCKED = Counter(
+    "netguard_blocked",
+    "Outbound HTTP requests blocked by netguard",
+    ["reason"],  # scheme, port, private_ip, dns_error, redirect_limit, too_large
+)

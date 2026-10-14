@@ -3,10 +3,10 @@
 import asyncio
 import socket
 
-import httpx
 from newsagent.common.db.engine import create_engine
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
+from newsagent.common.netguard import make_http_client
 from newsagent.common.notify import EmailNotifier, MultiNotifier, TelegramNotifier
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
@@ -28,7 +28,7 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     config = load_topics(settings.topics_path, known_provider_names())
-    http = httpx.AsyncClient(timeout=settings.http_timeout_s)
+    http = make_http_client(settings)
     notifier = MultiNotifier(
         {
             "telegram": TelegramNotifier(

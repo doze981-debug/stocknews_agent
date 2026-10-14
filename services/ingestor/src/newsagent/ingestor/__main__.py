@@ -3,9 +3,9 @@
 import asyncio
 import socket
 
-import httpx
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
+from newsagent.common.netguard import make_http_client
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
@@ -25,11 +25,7 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     config = load_topics(settings.topics_path, known_provider_names())
     providers = {name: cls() for name, cls in load_providers().items()}
-    http = httpx.AsyncClient(
-        timeout=settings.http_timeout_s,
-        follow_redirects=True,
-        headers={"User-Agent": "newsagent/0.1"},
-    )
+    http = make_http_client(settings)
     ingestor = Ingestor(bus, redis, config, providers, http)
     stop = asyncio.Event()
     install_signal_handlers(stop)

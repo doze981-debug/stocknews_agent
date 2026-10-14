@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import sys
 
-import httpx
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -12,6 +11,7 @@ from newsagent.common.budget import LlmBudget
 from newsagent.common.db.engine import create_engine
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
+from newsagent.common.netguard import make_http_client
 from newsagent.common.notify import EmailNotifier, MultiNotifier, TelegramNotifier
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers
@@ -48,7 +48,7 @@ async def main(argv: list[str] | None = None) -> int:
     configure_logging("sink_digest")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     engine = create_engine(settings.database_url)
-    http = httpx.AsyncClient(timeout=settings.http_timeout_s)
+    http = make_http_client(settings)
     config = load_topics(settings.topics_path, known_provider_names())
     budget = LlmBudget(redis, settings.llm_daily_budget_usd)
     llm = LlmEnricher(

@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     email_recipients: dict[str, str] = {}
     finnhub_api_key: str = ""
     http_timeout_s: float = 15
+    # Outbound HTTP guard (netguard): max response size and dev-only host allowlist
+    # (JSON list, e.g. NETGUARD_ALLOW_HOSTS='["mailpit"]'; ignored unless ENV=dev).
+    http_max_bytes: int = 5_000_000
+    netguard_allow_hosts: list[str] = []
     digest_output_dir: Path = Path("/data/digests")
     # Digest windows end this many minutes before "now" so late ingestions/enrichments settle.
     digest_lag_minutes: int = 15
