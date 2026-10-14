@@ -52,3 +52,19 @@ def test_utcnow_aware():
     n = utcnow()
     assert n.tzinfo is not None and n.utcoffset() == timedelta(0)
     assert abs(datetime.now(UTC) - n) < timedelta(seconds=5)
+
+
+def test_topic_manager_defaults():
+    s = Settings()
+    assert s.admin_api_key == "" and s.feedback_secret == ""
+    assert s.public_base_url == "http://localhost:8080"
+    assert s.sec_user_agent == "" and s.crossref_mailto == ""
+    assert s.report_lag_minutes == 15
+    assert s.llm_est_cost_per_call_usd == 0.002
+
+
+def test_validate_prod():
+    assert Settings(env="dev").validate_prod() == []
+    problems = Settings(env="prod").validate_prod()
+    assert any("FEEDBACK_SECRET" in p for p in problems)
+    assert Settings(env="prod", feedback_secret="x" * 32).validate_prod() == []

@@ -36,6 +36,7 @@ newsagent-store = { workspace = true }
 newsagent-api = { workspace = true }
 newsagent-sink-alert = { workspace = true }
 newsagent-sink-digest = { workspace = true }
+newsagent-admin = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

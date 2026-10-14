@@ -45,6 +45,21 @@ class Settings(BaseSettings):
     # Digest windows end this many minutes before "now" so late ingestions/enrichments settle.
     digest_lag_minutes: int = 15
     health_port: int = 8080
+    # Topic manager
+    admin_api_key: str = ""  # bootstraps the admin user when no user exists
+    feedback_secret: str = ""  # HMAC key for signed feedback links (required in prod)
+    public_base_url: str = "http://localhost:8080"
+    sec_user_agent: str = ""  # SEC EDGAR requires a descriptive User-Agent with contact
+    crossref_mailto: str = ""
+    report_lag_minutes: int = 15
+    llm_est_cost_per_call_usd: float = 0.002
+
+    def validate_prod(self) -> list[str]:
+        """Configuration problems that must stop the API from starting when ENV=prod."""
+        problems: list[str] = []
+        if self.env == "prod" and not self.feedback_secret:
+            problems.append("FEEDBACK_SECRET must be set when ENV=prod")
+        return problems
 
 
 @lru_cache

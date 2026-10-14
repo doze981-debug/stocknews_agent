@@ -122,6 +122,11 @@ async def create_user(conn: AsyncConnection, email: str, role: str = "user") -> 
     return UserRow.model_validate(dict((await conn.execute(stmt)).mappings().one()))
 
 
+async def get_user_by_email(conn: AsyncConnection, email: str) -> UserRow | None:
+    row = (await conn.execute(select(*users.c).where(users.c.email == email))).mappings().first()
+    return UserRow.model_validate(dict(row)) if row else None
+
+
 async def get_user_by_key_hash(conn: AsyncConnection, key_hash: str) -> UserRow | None:
     stmt = (
         select(*users.c)
