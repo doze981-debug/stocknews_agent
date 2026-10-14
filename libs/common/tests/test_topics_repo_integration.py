@@ -66,7 +66,7 @@ async def test_profile_versions_increment_and_activate(conn):
     active = await tr.get_active_profile(conn, "t-1abc")
     assert active is not None and active.version == 2 and active.description == "d2"
     assert active.profile == profile() and active.rationale == "why"
-    t = await tr.get_topic(conn, "t-1abc", None)
+    t = await tr.get_topic(conn, "t-1abc", owner_id=None)
     assert t is not None and t.active_profile_version == 2
     n = (
         await conn.execute(
@@ -80,14 +80,18 @@ async def test_get_topic_owner_isolation(conn):
     a = await tr.create_user(conn, "a@example.com")
     b = await tr.create_user(conn, "b@example.com")
     await tr.insert_topic(conn, topic_row(a.id))
-    assert await tr.get_topic(conn, "t-1abc", b.id) is None
-    assert (await tr.get_topic(conn, "t-1abc", a.id)).id == "t-1abc"
-    assert (await tr.get_topic(conn, "t-1abc", None)).id == "t-1abc"
-    assert await tr.list_topics(conn, b.id) == []
-    assert len(await tr.list_topics(conn, a.id, {"active"})) == 1
-    assert await tr.list_topics(conn, a.id, {"paused"}) == []
-    await tr.update_topic(conn, "t-1abc", status="paused")
-    t = await tr.get_topic(conn, "t-1abc", a.id)
+    assert await tr.get_topic(conn, "t-1abc", owner_id=b.id) is None
+    assert (await tr.get_topic(conn, "t-1abc", owner_id=a.id)).id == "t-1abc"
+    assert (await tr.get_topic(conn, "t-1abc", owner_id=None)).id == "t-1abc"
+    assert await tr.list_topics(conn, owner_id=b.id) == []
+    assert len(await tr.list_topics(conn, owner_id=a.id, statuses={"active"})) == 1
+    assert await tr.list_topics(conn, owner_id=a.id, statuses={"paused"}) == []
+    assert await tr.update_topic(conn, "t-1abc", status="paused") is True
+    assert await tr.update_topic(conn, "nope", status="paused") is False
+    for bad in ({"id": "x"}, {"owner_id": b.id}, {"created_at": T}, {"bogus": 1}):
+        with pytest.raises(ValueError):
+            await tr.update_topic(conn, "t-1abc", **bad)
+    t = await tr.get_topic(conn, "t-1abc", owner_id=a.id)
     assert t.status == "paused" and t.updated_at > T
 
 
@@ -253,9 +257,12 @@ async def test_migration_roundtrip(pg_url):
     os.environ["DATABASE_URL"] = pg_url
 
     def roundtrip() -> None:  # env.py calls asyncio.run: needs a thread without a running loop
-        command.downgrade(cfg, "-1")
-        command.upgrade(cfg, "head")
-        command.check(cfg)
+        try:
+            command.downgrade(cfg, "-1")
+            command.upgrade(cfg, "head")
+            command.check(cfg)
+        finally:
+            command.upgrade(cfg, "head")  # a failure must not leave the DB behind head
 
     try:
         await asyncio.to_thread(roundtrip)
@@ -264,3 +271,36 @@ async def test_migration_roundtrip(pg_url):
             os.environ.pop("DATABASE_URL", None)
         else:
             os.environ["DATABASE_URL"] = prev
+
+
+async def test_activate_profile_requires_existing_version(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    with pytest.raises(LookupError):
+        await tr.activate_profile(conn, "t-1abc", 7, [])
+    t = await tr.get_topic(conn, "t-1abc", owner_id=None)
+    assert t.active_profile_version is None
+
+
+async def test_insert_profile_validation_json_safe(conn):
+    from decimal import Decimal
+
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    v = await tr.insert_profile(
+        conn, "t-1abc", profile(), "d", None, "profiler", {"at": T, "cost": Decimal("0.5")}
+    )
+    await tr.activate_profile(conn, "t-1abc", v, [])
+    p = await tr.get_active_profile(conn, "t-1abc")
+    assert p.validation["cost"] == "0.5" and "2026" in p.validation["at"]
+
+
+async def test_upsert_source_can_disable_but_keeps_health(conn):
+    await tr.upsert_source(conn, spec("s1"), "seed")
+    for i in range(5):
+        await fetch(conn, "s1", T + timedelta(seconds=i))
+    await tr.upsert_source(conn, spec("s1"), "seed")
+    row = (await tr.get_sources(conn, ["s1"]))[0]
+    assert row.status == "degraded" and row.consecutive_failures == 5
+    await tr.upsert_source(conn, spec("s1", status="disabled"), "seed")
+    assert (await tr.get_sources(conn, ["s1"]))[0].status == "disabled"

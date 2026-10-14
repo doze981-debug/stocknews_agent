@@ -144,7 +144,11 @@ async def seeded(engine, conn):  # conn truncates tables
     await seed(engine, "a2", ["t2"], T + timedelta(minutes=1), T + timedelta(minutes=1))
     yield
     await conn.execute(
-        text("TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries")
+        text(
+            "TRUNCATE articles, article_topics, clusters, enrichments, sink_deliveries, "
+            "users, api_keys, user_channels, topics, topic_profiles, sources, "
+            "topic_sources, source_fetches, topic_runs, reports, report_items, feedback"
+        )
     )
     await conn.commit()
 

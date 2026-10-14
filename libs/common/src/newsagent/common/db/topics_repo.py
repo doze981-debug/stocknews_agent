@@ -3,6 +3,7 @@
 All functions are async and take the connection first; none of them commits.
 """
 
+import json
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -173,9 +174,12 @@ async def insert_topic(conn: AsyncConnection, row: TopicRow) -> None:
 
 
 async def get_topic(
-    conn: AsyncConnection, topic_id: str, owner_id: UUID | None = None
+    conn: AsyncConnection, topic_id: str, *, owner_id: UUID | None
 ) -> TopicRow | None:
-    """Topic by id; `owner_id=None` means no owner filter (admin). Deleted topics are returned."""
+    """Topic by id; `owner_id=None` means no owner filter (admin). Deleted topics are returned.
+
+    `owner_id` is keyword-only and required so that a forgotten owner cannot fail open.
+    """
     stmt = select(*topics.c).where(topics.c.id == topic_id)
     if owner_id is not None:
         stmt = stmt.where(topics.c.owner_id == owner_id)
@@ -184,7 +188,7 @@ async def get_topic(
 
 
 async def list_topics(
-    conn: AsyncConnection, owner_id: UUID | None, statuses: set[str] | None = None
+    conn: AsyncConnection, *, owner_id: UUID | None, statuses: set[str] | None = None
 ) -> list[TopicRow]:
     stmt = select(*topics.c).order_by(topics.c.created_at, topics.c.id)
     if owner_id is not None:
@@ -194,12 +198,18 @@ async def list_topics(
     return [TopicRow.model_validate(dict(r)) for r in (await conn.execute(stmt)).mappings()]
 
 
-async def update_topic(conn: AsyncConnection, topic_id: str, **fields: Any) -> None:
+_IMMUTABLE_TOPIC_FIELDS = frozenset({"id", "owner_id", "created_at"})
+
+
+async def update_topic(conn: AsyncConnection, topic_id: str, **fields: Any) -> bool:
+    """Update topic columns (and `updated_at`). False if the topic does not exist."""
+    immutable = _IMMUTABLE_TOPIC_FIELDS & set(fields)
     unknown = set(fields) - set(topics.c.keys())
-    if unknown or "id" in fields:
-        raise ValueError(f"cannot update topic fields: {sorted(unknown | ({'id'} & set(fields)))}")
+    if immutable or unknown:
+        raise ValueError(f"cannot update topic fields: {sorted(immutable | unknown)}")
     fields.setdefault("updated_at", utcnow())
-    await conn.execute(update(topics).where(topics.c.id == topic_id).values(**fields))
+    result = await conn.execute(update(topics).where(topics.c.id == topic_id).values(**fields))
+    return result.rowcount > 0
 
 
 async def insert_profile(
@@ -234,7 +244,7 @@ async def insert_profile(
             description=description,
             rationale=rationale,
             created_by=created_by,
-            validation=validation,
+            validation=json.loads(json.dumps(validation, default=str)),
             created_at=utcnow(),
         )
     )
@@ -244,6 +254,15 @@ async def insert_profile(
 async def activate_profile(
     conn: AsyncConnection, topic_id: str, version: int, source_ids: list[str]
 ) -> None:
+    exists = (
+        await conn.execute(
+            select(topic_profiles.c.version).where(
+                topic_profiles.c.topic_id == topic_id, topic_profiles.c.version == version
+            )
+        )
+    ).first()
+    if exists is None:
+        raise LookupError(f"unknown profile {topic_id!r} v{version}")
     if source_ids:
         await conn.execute(
             pg_insert(topic_sources)
@@ -307,11 +326,10 @@ async def upsert_source(conn: AsyncConnection, spec: SourceSpec, created_by: str
         "tags",
         "min_interval_s",
     )
-    await conn.execute(
-        ins.on_conflict_do_update(
-            index_elements=["id"], set_={c: getattr(ins.excluded, c) for c in refreshed}
-        )
-    )
+    set_ = {c: getattr(ins.excluded, c) for c in refreshed}
+    if spec.status == "disabled":  # seed corrections may disable a source
+        set_["status"] = "disabled"
+    await conn.execute(ins.on_conflict_do_update(index_elements=["id"], set_=set_))
 
 
 async def get_sources(conn: AsyncConnection, ids: list[str]) -> list[SourceRow]:
