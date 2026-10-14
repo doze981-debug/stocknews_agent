@@ -65,7 +65,7 @@ async def _fake_sleep(s: float) -> None:
 
 def provider() -> ScholarProvider:
     SLEEPS.clear()
-    return ScholarProvider(now=lambda: NOW, sleep=_fake_sleep)
+    return ScholarProvider(now=lambda: NOW, sleep=_fake_sleep, monotonic=lambda: 100.0)
 
 
 async def test_arxiv_parse():
@@ -334,3 +334,49 @@ async def test_arxiv_calls_are_spaced():
         p = provider()
         await p.fetch(topic(queries=["a", "b", "c"]), {"mode": "query"}, c)
     assert SLEEPS == [3.0, 3.0]
+
+
+async def test_arxiv_gate_spans_consecutive_fetches():
+    clock = [100.0]
+
+    async def sleep(s: float) -> None:
+        SLEEPS.append(s)
+        clock[0] += s
+
+    SLEEPS.clear()
+    p = ScholarProvider(now=lambda: NOW, sleep=sleep, monotonic=lambda: clock[0])
+    params = {"mode": "catalog", "backend": "arxiv", "category": "q-fin"}
+    async with client() as c:
+        await p.fetch(topic(), params, c)
+        assert SLEEPS == []
+        clock[0] += 1.0  # 1 s elapsed between the two fetches
+        await p.fetch(topic(), params, c)
+        assert SLEEPS == [2.0]
+        clock[0] += 10.0
+        await p.fetch(topic(), params, c)
+    assert SLEEPS == [2.0]
+
+
+def test_date_overflow_is_none():
+    from newsagent.providers.scholar import _date
+
+    assert _date("0001-01-01T00:00:00+01:00") is None
+
+
+def test_rebuild_skips_scalar_positions():
+    from newsagent.providers.scholar import _rebuild_abstract
+
+    assert _rebuild_abstract({"a": 3, "b": [0], "c": "1"}) == "b"
+
+
+async def test_arxiv_title_keeps_angle_brackets():
+    xml = (
+        (FIX / "arxiv.xml")
+        .read_bytes()
+        .replace(b"Portfolio Risk Without a DOI", b"f(x) &lt; g(x) and h(x) &gt; 0")
+    )
+    async with client(**{"export.arxiv.org": ("application/atom+xml", xml)}) as c:
+        items = await provider().fetch(
+            topic(), {"mode": "catalog", "backend": "arxiv", "category": "q-fin"}, c
+        )
+    assert items[1].title == "f(x) < g(x) and h(x) > 0"

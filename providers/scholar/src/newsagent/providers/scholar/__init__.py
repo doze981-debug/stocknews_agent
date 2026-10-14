@@ -11,6 +11,7 @@ from different backends dedups by URL; otherwise the unversioned arXiv ``abs`` U
 import asyncio
 import html
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
@@ -90,8 +91,12 @@ def _phrase(text: str) -> str:
     return f'all:"{cleaned}"'
 
 
-def _title(text) -> str:
-    return _WS.sub(" ", html.unescape(_TAG.sub("", text))).strip() if isinstance(text, str) else ""
+def _title(text, *, markup: bool = False) -> str:
+    if not isinstance(text, str):
+        return ""
+    if markup:
+        text = html.unescape(_TAG.sub("", text))
+    return _WS.sub(" ", text).strip()
 
 
 def _date(value) -> datetime | None:
@@ -103,7 +108,7 @@ def _date(value) -> datetime | None:
         if isinstance(value, list) and value and value[0]:
             y, m, d = (list(value) + [1, 1])[:3]
             return datetime(int(y), int(m or 1), int(d or 1), tzinfo=UTC)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     return None
 
@@ -113,7 +118,9 @@ def _rebuild_abstract(inv) -> str | None:
         return None
     slots: dict[int, str] = {}
     for word, positions in inv.items():
-        for pos in positions or []:
+        if not isinstance(positions, list):
+            continue
+        for pos in positions:
             if isinstance(pos, int) and not isinstance(pos, bool):
                 slots[pos] = word
     return _clean(" ".join(slots[i] for i in sorted(slots)))
@@ -186,7 +193,7 @@ def parse_crossref(data: dict) -> list[ProviderItem]:
     for w in (data.get("message") or {}).get("items") or []:
         doi = normalize_doi(w.get("DOI"))
         titles = w.get("title") or []
-        title = _title(titles[0]) if titles else ""
+        title = _title(titles[0], markup=True) if titles else ""
         if not doi or not title:
             continue
         parts = None
@@ -220,9 +227,13 @@ class ScholarProvider:
         self,
         now: Callable[[], datetime] = _now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._now = now
         self._sleep = sleep
+        self._monotonic = monotonic
+        self._arxiv_lock = asyncio.Lock()
+        self._arxiv_last: float | None = None
 
     async def _arxiv(
         self,
@@ -230,11 +241,21 @@ class ScholarProvider:
         terms: str,
         since: datetime,
         until: datetime,
-        ctx: dict,
     ) -> list[ProviderItem]:
-        if ctx.get("arxiv_calls"):
-            await self._sleep(ARXIV_MIN_GAP_S)
-        ctx["arxiv_calls"] = ctx.get("arxiv_calls", 0) + 1
+        # Instance-wide gate: arXiv asks for >= 3 s between requests, across all fetches.
+        async with self._arxiv_lock:
+            if self._arxiv_last is not None:
+                remaining = ARXIV_MIN_GAP_S - (self._monotonic() - self._arxiv_last)
+                if remaining > 0:
+                    await self._sleep(remaining)
+            try:
+                return await self._arxiv_request(http, terms, since, until)
+            finally:
+                self._arxiv_last = self._monotonic()
+
+    async def _arxiv_request(
+        self, http: httpx.AsyncClient, terms: str, since: datetime, until: datetime
+    ) -> list[ProviderItem]:
         window = f"submittedDate:[{since:%Y%m%d%H%M} TO {until:%Y%m%d%H%M}]"
         resp = await get_with_retry(
             http,
@@ -294,10 +315,9 @@ class ScholarProvider:
             since = until - timedelta(days=days)
         except (TypeError, ValueError, OverflowError) as e:
             raise ProviderError(f"scholar: invalid days {params.get('days')!r}") from e
-        ctx: dict = {}
         batches: list[list[ProviderItem]] = []
         if mode == "catalog":
-            batches.append(await self._catalog(params, http, since, until, ctx))
+            batches.append(await self._catalog(params, http, since, until))
         elif mode == "query":
             queries = [q.strip() for q in topic.queries if q.strip()][:MAX_QUERIES]
             if not queries:
@@ -305,7 +325,7 @@ class ScholarProvider:
             errors: list[ProviderError] = []
             for q in queries:
                 for call in (
-                    lambda q=q: self._arxiv(http, _phrase(q), since, until, ctx),
+                    lambda q=q: self._arxiv(http, _phrase(q), since, until),
                     lambda q=q: self._openalex(http, q, since),
                 ):
                     try:
@@ -326,7 +346,7 @@ class ScholarProvider:
                     items.append(item)
         return items
 
-    async def _catalog(self, params, http, since, until, ctx) -> list[ProviderItem]:
+    async def _catalog(self, params, http, since, until) -> list[ProviderItem]:
         backend = params.get("backend")
         if backend not in BACKENDS:
             raise ProviderError(f"scholar: unknown backend {backend!r}")
@@ -340,7 +360,7 @@ class ScholarProvider:
                 if not query:
                     raise ProviderError("scholar arxiv catalog requires category or query")
                 terms = _phrase(query)
-            return await self._arxiv(http, terms, since, until, ctx)
+            return await self._arxiv(http, terms, since, until)
         if not query:
             raise ProviderError(f"scholar {backend} catalog requires query")
         if backend == "openalex":
