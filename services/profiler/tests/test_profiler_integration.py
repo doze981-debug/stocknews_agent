@@ -348,3 +348,27 @@ async def test_dry_run_crash_does_not_block_activation(engine, redis, bus, conn)
     assert (await tr.get_topic(conn, TID, owner_id=owner)).status == "active"
     active = await tr.get_active_profile(conn, TID)
     assert active.validation["summary"]["warnings"] == ["dry_run_failed"]
+
+
+async def test_fallback_never_overwrites_profile_activated_concurrently(engine, redis, bus, conn):
+    owner = await setup(conn)
+    manual = TopicProfile.model_validate_json(llm_profile(source_ids=["ecb-press"]))
+
+    async def llm(prompt):  # a manual profile is activated while the LLM call fails
+        async with engine.begin() as c:
+            v = await tr.insert_profile(c, TID, manual, manual.description, None, "user", {})
+            await tr.activate_profile(c, TID, v, ["ecb-press"])
+            await tr.update_topic(c, TID, status="active")
+
+    await make(engine, redis, bus, llm).handle(request())
+    active = await tr.get_active_profile(conn, TID)
+    assert (active.version, active.created_by) == (1, "user")
+    versions = await conn.execute(
+        select(tr.topic_profiles.c.version).where(tr.topic_profiles.c.topic_id == TID)
+    )
+    assert [r.version for r in versions] == [1]
+    runs = (await conn.execute(select(topic_runs).where(topic_runs.c.topic_id == TID))).all()
+    assert [r.status for r in runs] == ["kept_previous"]
+    assert await topic_events(redis) == []
+    assert await redis.zcard(RETRY_KEY) == 1
+    assert (await tr.get_topic(conn, TID, owner_id=owner)).status == "active"

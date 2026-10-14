@@ -89,6 +89,12 @@ def provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[st
     return out
 
 
+def trusted_domains_for(profile: TopicProfile, official_domains: list[str]) -> list[str]:
+    """TopicConfig.trusted_domains: profile trusted domains and tags, then the domains of the
+    official catalog sources linked to the profile version (shared with the profiler)."""
+    return _dedup([*profile.trusted_domains, *profile.domains, *official_domains])
+
+
 def channel_name(user_id: Any, kind: str, address: str) -> str:
     """Stable channel name: a pure function of the channel, never of its position."""
     digest = hashlib.sha256(f"{kind}:{address}".encode()).hexdigest()[:6]
@@ -168,9 +174,7 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
             queries = _dedup(
                 [q for lang in profile.languages for q in profile.queries.get(lang, [])]
             )
-            trusted = _dedup(
-                [*profile.trusted_domains, *profile.domains, *official.get((tid, version), [])]
-            )
+            trusted = trusted_domains_for(profile, official.get((tid, version), []))
             cfg = TopicConfig(
                 id=tid,
                 tenant=owner,

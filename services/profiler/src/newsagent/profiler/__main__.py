@@ -49,7 +49,10 @@ async def main() -> None:
     http = make_http_client(settings)
     providers = {name: cls() for name, cls in load_providers().items()}
     llm_call = make_llm_call(
-        settings.llm_model, settings.llm_fallback_model, settings.llm_mock_response
+        settings.llm_model,
+        settings.llm_fallback_model,
+        settings.llm_mock_response,
+        unpriced_cost_usd=settings.llm_est_cost_per_call_usd,
     )
     profiler = Profiler(engine, bus, redis, http, llm_call, providers, settings=settings)
     stop = asyncio.Event()

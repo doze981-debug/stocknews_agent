@@ -22,7 +22,12 @@ from newsagent.common.logging import bind_context
 from newsagent.common.metrics import PROFILER_DURATION_S, PROFILES_CREATED
 from newsagent.common.netguard import ResponseTooLarge, UnsafeURLError
 from newsagent.common.profile_validation import normalize_domain, validate_profile
-from newsagent.common.registry import ALERTS_PER_HOUR, provider_map, publish_topic_event
+from newsagent.common.registry import (
+    ALERTS_PER_HOUR,
+    provider_map,
+    publish_topic_event,
+    trusted_domains_for,
+)
 from newsagent.common.settings import Settings, get_settings, utcnow
 from newsagent.contracts.bus import EventBus
 from newsagent.contracts.config import TopicConfig
@@ -276,7 +281,9 @@ class Profiler:
 
     # ------------------------------------------------------------------ handling
 
-    def _topic_config(self, topic: TopicRow, profile: TopicProfile) -> TopicConfig:
+    def _topic_config(
+        self, topic: TopicRow, profile: TopicProfile, sources: list[SourceRow]
+    ) -> TopicConfig:
         queries = list(
             dict.fromkeys(q for lang in profile.languages for q in profile.queries.get(lang, []))
         )
@@ -287,7 +294,9 @@ class Profiler:
             queries=queries,
             keywords_must_any=list(profile.keywords_must_any),
             entities=list(profile.entities),
-            trusted_domains=list(dict.fromkeys([*profile.trusted_domains, *profile.domains])),
+            trusted_domains=trusted_domains_for(
+                profile, [s.domain.lower() for s in sources if s.authority == "official"]
+            ),
             languages=list(profile.languages),
             alert_threshold=topic.alert_threshold,
             alerts_per_hour=ALERTS_PER_HOUR,
@@ -415,7 +424,7 @@ class Profiler:
             rows = [s for s in await tr.get_sources(conn, source_ids) if s.status == "active"]
         source_ids = [s for s in source_ids if s in {r.id for r in rows}]
         try:
-            dry = await self.dry_run(self._topic_config(topic, profile), rows)
+            dry = await self.dry_run(self._topic_config(topic, profile, rows), rows)
         except Exception:  # an estimate must never block activation
             log.exception("dry_run_failed")
             dry = {
@@ -466,6 +475,22 @@ class Profiler:
             current = await tr.lock_topic(conn, topic.id, owner_id=None)
             if current is None:
                 log.warning("profile_topic_vanished")
+                return
+            if created_by == "fallback" and current.active_profile_version is not None:
+                # A profile was activated after the handler read the topic (e.g. a concurrent
+                # regenerate or a manual PUT): a fallback must never overwrite it.
+                await tr.add_topic_run(
+                    conn,
+                    topic.id,
+                    "profile",
+                    started,
+                    self._clock(),
+                    "kept_previous",
+                    {"reason": req.reason, "attempt": req.attempt, "notes": validation["notes"]},
+                )
+                log.warning(
+                    "profile_fallback_kept_previous", version=current.active_profile_version
+                )
                 return
             version = await tr.insert_profile(
                 conn, topic.id, profile, profile.description, None, created_by, validation

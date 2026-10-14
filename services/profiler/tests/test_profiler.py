@@ -509,3 +509,88 @@ async def test_dry_run_provider_errors_and_missing_providers(fredis):
     assert res["n_items"] == 0
     assert any(e.startswith("rss") for e in res["errors"])
     assert any(e.startswith("gdelt") for e in res["errors"])
+
+
+async def test_dry_run_undated_items_are_not_rescaled(fredis):
+    undated = [
+        ProviderItem(url=f"https://u.example.com/{i}", title=f"ECB rates {i}") for i in range(50)
+    ]
+    dated = [
+        ProviderItem(
+            url="https://u.example.com/d",
+            title="ECB rates d",
+            published_at=NOW - timedelta(hours=1),
+        )
+    ]
+    prof = make_profiler(fredis, providers={"rss": FakeProvider("rss", undated + dated)})
+    res = await prof.dry_run(topic_cfg(), [])
+    assert res["n_items"] == 51
+    assert res["est_items_day"] == 50 + 24
+    assert "too_wide" not in res["warnings"]
+
+
+async def test_dry_run_rescales_each_source_on_its_own_span(fredis):
+    capped = FakeProvider("rss", items(50, "ECB rates", timedelta(hours=2)))
+    sparse = FakeProvider("feedx", items(10, "ECB inflation"))
+    prof = make_profiler(fredis, providers={"rss": capped, "feedx": sparse})
+    res = await prof.dry_run(topic_cfg(), [source_row("sparse", provider="feedx")])
+    assert res["n_items"] == 60
+    # capped: 50 x ~12.2 ; sparse: 10 x ~1.1 (a shared factor would give ~734)
+    assert 600 <= res["est_items_day"] <= 640
+
+
+def test_dry_run_topic_config_trusts_official_linked_sources(fredis):
+    from newsagent.common.db.topics_repo import TopicRow
+    from newsagent.common.registry import trusted_domains_for
+
+    prof = make_profiler(fredis)
+    topic = TopicRow(
+        id="t-1",
+        owner_id="00000000-0000-0000-0000-000000000001",
+        subject="ECB",
+        status="profiling",
+        report_every="1d",
+        fetch_every_s=3600,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    p = profile(trusted_domains=["ecb.europa.eu"])
+    rows = [
+        source_row("bis", domain="BIS.org", authority="official"),
+        source_row("ft", domain="ft.com", authority="press"),
+    ]
+    cfg = prof._topic_config(topic, p, rows)
+    assert cfg.trusted_domains == ["ecb.europa.eu", "macro", "bis.org"]
+    assert cfg.trusted_domains == trusted_domains_for(p, ["bis.org"])
+
+
+async def test_unpriced_completion_charges_estimated_cost(fredis, monkeypatch):
+    from types import SimpleNamespace
+
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+
+    async def fake_acompletion(model, **kw):
+        return resp
+
+    def no_price(**kw):
+        raise ValueError("model not mapped")
+
+    monkeypatch.setattr(profiler_llm.litellm, "acompletion", fake_acompletion)
+    monkeypatch.setattr(profiler_llm.litellm, "completion_cost", no_price)
+    call = profiler_llm.make_llm_call("m1", None, unpriced_cost_usd=0.01)
+    glob = LlmBudget(fredis, 2.0, clock=lambda: NOW)
+    user = LlmBudget(fredis, 1.0, clock=lambda: NOW, scope="u1")
+    with profiler_llm.charging(glob, user):
+        await call("p")
+    assert await glob.spent() == pytest.approx(0.01)
+    assert await user.spent() == pytest.approx(0.01)
+
+
+def test_catalog_truncation_is_logged():
+    from structlog.testing import capture_logs
+
+    rows = [source_row(f"s{i}") for i in range(305)]
+    with capture_logs() as logs:
+        text = render_prompt("$catalog", "x", rows)
+    assert text.count("\n") == 299
+    assert [e["event"] for e in logs] == ["profile_catalog_truncated"]

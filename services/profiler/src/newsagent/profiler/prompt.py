@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from string import Template
 
+import structlog
 from newsagent.common.db.topics_repo import SourceRow
 from newsagent.contracts.topics import MAX_ENTITIES, MAX_QUERIES_PER_LANG
 
@@ -12,6 +13,8 @@ MAX_CATALOG_LINES = 300
 MAX_SOURCE_IDS = 15
 MAX_FEEDS = 5
 MAX_KEYWORDS = 20
+
+log = structlog.get_logger(__name__)
 
 
 def load_prompt(path: Path) -> str:
@@ -31,6 +34,8 @@ def _subject(value: str) -> str:
 
 
 def catalog_table(catalog: list[SourceRow]) -> str:
+    if len(catalog) > MAX_CATALOG_LINES:
+        log.warning("profile_catalog_truncated", total=len(catalog), shown=MAX_CATALOG_LINES)
     lines = [
         " | ".join(
             (

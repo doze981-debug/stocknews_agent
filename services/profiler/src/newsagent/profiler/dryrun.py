@@ -75,7 +75,7 @@ async def run_dry_run(
     cost_per_call_usd: float,
     timeout_s: float,
 ) -> dict[str, Any]:
-    collected: list[ProviderItem] = []
+    collected: list[tuple[str, ProviderItem]] = []  # (origin: provider or source id, item)
     errors: list[str] = []
 
     async def search(name: str, params: dict) -> None:
@@ -87,7 +87,7 @@ async def run_dry_run(
         if name == "gdelt":
             params["timespan"] = "24h"
         try:
-            collected.extend(await provider.fetch(topic, params, http))
+            collected.extend((name, i) for i in await provider.fetch(topic, params, http))
         except Exception as exc:  # noqa: BLE001 - one failing provider must not stop the rest
             errors.append(f"{name}: {exc}"[:300])
 
@@ -97,7 +97,8 @@ async def run_dry_run(
             errors.append(f"{source.id}: provider {source.provider!r} not available")
             return
         try:
-            collected.extend(await _cached_fetch(redis, provider, topic, source, http))
+            fetched = await _cached_fetch(redis, provider, topic, source, http)
+            collected.extend((source.id, i) for i in fetched)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{source.id}: {exc}"[:300])
 
@@ -113,28 +114,37 @@ async def run_dry_run(
 
     since = now - WINDOW
     seen: set[str] = set()
-    window: list[ProviderItem] = []
-    for item in collected:
+    by_origin: dict[str, list[ProviderItem]] = {}
+    for origin, item in collected:
         if item.url in seen:
             continue
         seen.add(item.url)
         # Undated items count as fresh: the ingestor would ingest them now.
         if item.published_at is None or since < item.published_at <= now + timedelta(hours=1):
-            window.append(item)
+            by_origin.setdefault(origin, []).append(item)
 
-    n_match = 0
-    for item in window:
-        text = f"{item.title}\n{item.summary or ''}"
-        scores = keyword_scores(text, [topic])
-        if candidate_topics(scores, _domain(item.url), [topic]):
-            n_match += 1
-
-    dated = [i.published_at for i in window if i.published_at is not None]
-    span = now - min(dated) if dated else WINDOW
-    span = max(MIN_SPAN, min(WINDOW, span))
-    factor = WINDOW / span
-    est_items_day = round(len(window) * factor)
-    est_llm_calls_day = round(n_match * factor)
+    n_items = n_match = 0
+    est_items = est_calls = 0.0
+    for items in by_origin.values():
+        # Each source/provider is rescaled on its own span (a capped feed covering 2 h is
+        # extrapolated to 24 h without inflating a sparse feed fetched alongside it). Undated
+        # items carry no span information and are counted once, never multiplied.
+        dated = [i.published_at for i in items if i.published_at is not None]
+        span = max(MIN_SPAN, min(WINDOW, now - min(dated))) if dated else WINDOW
+        factor = WINDOW / span
+        for item in items:
+            text = f"{item.title}\n{item.summary or ''}"
+            matched = bool(
+                candidate_topics(keyword_scores(text, [topic]), _domain(item.url), [topic])
+            )
+            weight = factor if item.published_at is not None else 1.0
+            n_items += 1
+            est_items += weight
+            if matched:
+                n_match += 1
+                est_calls += weight
+    est_items_day = round(est_items)
+    est_llm_calls_day = round(est_calls)
 
     warnings: list[str] = []
     if timed_out:
@@ -144,7 +154,7 @@ async def run_dry_run(
     if est_items_day > TOO_WIDE_ITEMS_DAY:
         warnings.append("too_wide")
     return {
-        "n_items": len(window),
+        "n_items": n_items,
         "n_prefilter_match": n_match,
         "est_items_day": est_items_day,
         "est_llm_calls_day": est_llm_calls_day,
