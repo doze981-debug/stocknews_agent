@@ -73,7 +73,8 @@ class _Snapshot:
     addresses: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-def _provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[str, Any]]:
+def provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[str, Any]]:
+    """Search-provider plugin name -> fetch params for a profile (also used by the profiler)."""
     hours = max(1, round(fetch_every_s / 3600))
     out: dict[str, dict[str, Any]] = {}
     for name in profile.search_providers:
@@ -183,7 +184,7 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
                 alert_threshold=float(r["alert_threshold"]),
                 alerts_per_hour=ALERTS_PER_HOUR,
                 digest_min_relevance=float(r["report_min_relevance"]),
-                providers=_provider_map(profile, r["fetch_every_s"]),
+                providers=provider_map(profile, r["fetch_every_s"]),
             )
         except Exception:
             log.exception("registry_topic_skipped", topic_id=tid)

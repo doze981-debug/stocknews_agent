@@ -122,6 +122,11 @@ async def create_user(conn: AsyncConnection, email: str, role: str = "user") -> 
     return UserRow.model_validate(dict((await conn.execute(stmt)).mappings().one()))
 
 
+async def get_user(conn: AsyncConnection, user_id: UUID) -> UserRow | None:
+    row = (await conn.execute(select(*users.c).where(users.c.id == user_id))).mappings().first()
+    return UserRow.model_validate(dict(row)) if row else None
+
+
 async def get_user_by_email(conn: AsyncConnection, email: str) -> UserRow | None:
     row = (await conn.execute(select(*users.c).where(users.c.email == email))).mappings().first()
     return UserRow.model_validate(dict(row)) if row else None
@@ -186,6 +191,21 @@ async def get_topic(
     `owner_id` is keyword-only and required so that a forgotten owner cannot fail open.
     """
     stmt = select(*topics.c).where(topics.c.id == topic_id)
+    if owner_id is not None:
+        stmt = stmt.where(topics.c.owner_id == owner_id)
+    row = (await conn.execute(stmt)).mappings().first()
+    return TopicRow.model_validate(dict(row)) if row else None
+
+
+async def lock_topic(
+    conn: AsyncConnection, topic_id: str, *, owner_id: UUID | None
+) -> TopicRow | None:
+    """Like `get_topic`, but takes a row lock (FOR UPDATE) until the transaction ends.
+
+    Used to re-check the status atomically before a state change (e.g. the profiler must not
+    resurrect a topic deleted while its profile was being generated).
+    """
+    stmt = select(*topics.c).where(topics.c.id == topic_id).with_for_update()
     if owner_id is not None:
         stmt = stmt.where(topics.c.owner_id == owner_id)
     row = (await conn.execute(stmt)).mappings().first()

@@ -42,3 +42,29 @@ async def test_budget_key_rolls_over_at_utc_midnight(redis):
     now[0] = datetime(2026, 10, 11, 0, 1, tzinfo=UTC)
     assert await b.spent() == 0.0
     assert await b.allows("normal") is True
+
+
+async def test_scoped_budget_is_separate_from_global(redis):
+    glob = LlmBudget(redis, 1.0, clock=lambda: DAY1)
+    user = LlmBudget(redis, 0.5, clock=lambda: DAY1, scope="u1")
+    await user.add(0.5)
+    assert await redis.get("llm_cost:u1:2026-10-10") is not None
+    assert await redis.ttl("llm_cost:u1:2026-10-10") > 0
+    assert await user.allows("normal") is False
+    assert await glob.spent() == 0.0
+    assert await glob.allows("normal") is True
+
+
+async def test_scoped_budget_warning_independent(redis):
+    glob = LlmBudget(redis, 1.0, clock=lambda: DAY1)
+    user = LlmBudget(redis, 1.0, clock=lambda: DAY1, scope="u1")
+    with capture_logs() as logs:
+        await user.add(0.9)
+        await glob.add(0.9)
+    warns = [e for e in logs if e["event"] == "budget_warning"]
+    assert [w["scope"] for w in warns] == ["u1", "all"]
+
+
+def test_scope_rejects_colon(redis):
+    with pytest.raises(ValueError):
+        LlmBudget(redis, 1.0, scope="a:b")

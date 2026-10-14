@@ -304,3 +304,24 @@ async def test_upsert_source_can_disable_but_keeps_health(conn):
     assert row.status == "degraded" and row.consecutive_failures == 5
     await tr.upsert_source(conn, spec("s1", status="disabled"), "seed")
     assert (await tr.get_sources(conn, ["s1"]))[0].status == "disabled"
+
+
+async def test_get_user_by_id(conn):
+    user = await tr.create_user(conn, "byid@example.com")
+    assert (await tr.get_user(conn, user.id)).email == "byid@example.com"
+    assert await tr.get_user(conn, uuid4()) is None
+
+
+async def test_lock_topic_filters_owner_and_blocks_concurrent_lock(engine, conn):
+    user = await tr.create_user(conn, "lock@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await conn.commit()
+    assert await tr.lock_topic(conn, "t-1abc", owner_id=uuid4()) is None
+    await conn.rollback()
+    async with engine.begin() as c1:
+        locked = await tr.lock_topic(c1, "t-1abc", owner_id=None)
+        assert locked.status == "active"
+        async with engine.connect() as c2:
+            await c2.execute(text("SET lock_timeout = '200ms'"))
+            with pytest.raises(Exception, match="lock"):
+                await tr.lock_topic(c2, "t-1abc", owner_id=user.id)

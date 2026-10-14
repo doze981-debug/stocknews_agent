@@ -15,6 +15,7 @@ members = [
     "newsagent-enricher",
     "newsagent-ingestor",
     "newsagent-plugins",
+    "newsagent-profiler",
     "newsagent-provider-finnhub",
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
@@ -1891,6 +1892,37 @@ requires-dist = [
     { name = "httpx" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "tenacity" },
+]
+
+[[package]]
+name = "newsagent-profiler"
+version = "0.1.0"
+source = { editable = "services/profiler" }
+dependencies = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "litellm" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-enricher" },
+    { name = "newsagent-plugins" },
+    { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "litellm" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-enricher", editable = "services/enricher" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
+    { name = "structlog" },
 ]
 
 [[package]]

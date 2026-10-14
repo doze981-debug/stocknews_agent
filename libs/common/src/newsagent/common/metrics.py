@@ -12,7 +12,11 @@ ENRICH_LATENCY_S = Histogram(
     "Seconds from ingestion to enrichment",
     buckets=(5, 15, 30, 60, 120, 300, 600, 1800),
 )
-LLM_COST_USD_TODAY = Gauge("llm_cost_usd_today", "LLM spend today (UTC) in USD")
+LLM_COST_USD_TODAY = Gauge(
+    "llm_cost_usd_today",
+    "LLM spend today (UTC) in USD; user='all' is the global budget",
+    ["user"],
+)
 DEDUP_EXACT = Counter("dedup_exact", "Exact duplicates dropped")
 DEDUP_NEAR = Counter("dedup_near", "Near duplicates detected")
 MESSAGES_PROCESSED = Counter(
@@ -23,4 +27,12 @@ NETGUARD_BLOCKED = Counter(
     "Outbound HTTP requests blocked by netguard",
     ["reason"],  # scheme, port, private_ip, dns_error, redirect_limit, too_large,
     # invalid_url, encoding
+)
+PROFILES_CREATED = Counter(
+    "profiles_created", "Topic profiles saved by the profiler", ["created_by"]
+)
+PROFILER_DURATION_S = Histogram(
+    "profiler_duration_seconds",
+    "Seconds to handle one profile request (LLM + validation + dry-run + activation)",
+    buckets=(1, 5, 10, 20, 30, 45, 60, 90, 120, 180),
 )
