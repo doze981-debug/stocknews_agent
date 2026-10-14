@@ -6,10 +6,10 @@ import itertools
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 MIN_REPORT_PERIOD_S = 900  # 15m
 MAX_REPORT_PERIOD_S = 7 * 86400  # 7d
@@ -17,10 +17,8 @@ FETCH_EVERY_MIN_S = 900
 FETCH_EVERY_MAX_S = 3600
 CRON_SAMPLE = 5  # gaps averaged to estimate a cron period
 
-_INTERVAL_RE = re.compile(r"^(\d+)(m|h|d)$")
+_INTERVAL_RE = re.compile(r"([0-9]+)(m|h|d)")
 _UNIT_S = {"m": 60, "h": 3600, "d": 86400}
-TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
-_TICKER_LIKE_RE = re.compile(r"^[A-Za-z0-9.\-]{1,10}$")
 
 
 class _Model(BaseModel):
@@ -48,8 +46,15 @@ class ReportSchedule(_Model):
         return self
 
 
+def _zone(tz: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise ValueError(f"unknown timezone {tz!r}") from exc
+
+
 def _cron_trigger(expr: str, tz: str) -> CronTrigger:
-    return CronTrigger.from_crontab(expr, timezone=ZoneInfo(tz))
+    return CronTrigger.from_crontab(expr, timezone=_zone(tz))
 
 
 def parse_report_every(value: str) -> ReportSchedule:
@@ -63,7 +68,7 @@ def parse_report_every(value: str) -> ReportSchedule:
         except ValueError as exc:
             raise ValueError(f"invalid cron expression {expr!r}: {exc}") from exc
         return ReportSchedule(kind="cron", cron=expr)
-    m = _INTERVAL_RE.match(value)
+    m = _INTERVAL_RE.fullmatch(value)
     if not m:
         raise ValueError(f"invalid report_every {value!r}: expected <n>m|h|d or cron:<expr>")
     period = int(m.group(1)) * _UNIT_S[m.group(2)]
@@ -80,6 +85,7 @@ def _utc(dt: datetime) -> datetime:
 
 def report_period_s(s: ReportSchedule, tz: str, now: datetime) -> int:
     """Seconds between reports; for cron, mean gap over the next occurrences."""
+    _zone(tz)
     if s.kind == "interval":
         assert s.period_s is not None
         return s.period_s
@@ -99,12 +105,13 @@ def fetch_every_s(s: ReportSchedule, tz: str, now: datetime) -> int:
 def next_report_after(s: ReportSchedule, tz: str, after: datetime) -> datetime:
     """Next report instant strictly after `after`, as UTC-aware datetime."""
     after = _utc(after)
+    _zone(tz)
     if s.kind == "interval":
         assert s.period_s is not None
         return after + timedelta(seconds=s.period_s)
     assert s.cron is not None
     trigger = _cron_trigger(s.cron, tz)
-    local = after.astimezone(ZoneInfo(tz))
+    local = after.astimezone(_zone(tz))
     nxt = trigger.get_next_fire_time(None, local)
     while nxt is not None and nxt.astimezone(UTC) <= after:
         nxt = trigger.get_next_fire_time(nxt, nxt)
@@ -119,16 +126,7 @@ MAX_QUERIES_PER_LANG = 8
 MIN_QUERIES_PER_LANG = 3
 
 
-def _check_entity(value: str) -> str:
-    # A single short token with no mixed case ("SPY", "spy") is ticker-like and must match
-    # the ticker regex; multi-word or Title-case names ("Federal Reserve", "Fed") are free text.
-    ticker_like = _TICKER_LIKE_RE.match(value) and (value.isupper() or value.islower())
-    if ticker_like and not TICKER_RE.match(value):
-        raise ValueError(f"invalid ticker {value!r}: expected {TICKER_RE.pattern}")
-    return value
-
-
-Entity = Annotated[str, Field(min_length=1), AfterValidator(_check_entity)]
+MAX_ENTITIES = 10
 
 
 class TopicProfile(_Model):
@@ -138,7 +136,7 @@ class TopicProfile(_Model):
     keywords_must_any: list[Annotated[str, Field(min_length=3)]] = Field(
         min_length=5, max_length=20
     )
-    entities: list[Entity] = Field(default_factory=list, max_length=10)
+    entities: list[str] = Field(default_factory=list)
     domains: list[str] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list, max_length=15)
     proposed_feeds: list[HttpUrl] = Field(default_factory=list, max_length=5)
@@ -146,6 +144,23 @@ class TopicProfile(_Model):
         default_factory=list
     )
     trusted_domains: list[str] = Field(default_factory=list)
+
+    @field_validator("entities")
+    @classmethod
+    def _entities(cls, values: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            v = raw.strip()
+            if not v or v.lower() in seen:
+                continue
+            if len(v) > 80:
+                raise ValueError(f"entity {v[:20]!r}... exceeds 80 characters")
+            seen.add(v.lower())
+            out.append(v)
+        if len(out) > MAX_ENTITIES:
+            raise ValueError(f"at most {MAX_ENTITIES} entities allowed")
+        return out
 
     @model_validator(mode="after")
     def _queries(self) -> TopicProfile:

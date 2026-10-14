@@ -138,3 +138,19 @@ def test_typo_key_in_tenant_digest_and_limits_rejected(tmp_path):
     ):
         with pytest.raises(ValueError, match=key):
             load_topics(write(tmp_path, bad))
+
+
+def test_topic_config_schedule_default():
+    from newsagent.contracts.config import TopicConfig
+
+    t = TopicConfig(
+        id="t",
+        tenant="x",
+        description="d",
+        queries=["q"],
+        languages=["en"],
+        alert_threshold=0.8,
+        alerts_per_hour=1,
+        digest_min_relevance=0.5,
+    )
+    assert t.schedule == "*/15 * * * *"

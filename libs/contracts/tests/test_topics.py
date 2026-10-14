@@ -22,7 +22,9 @@ def test_interval_ok(v, period):
     assert report_period_s(s, "Europe/Rome", NOW) == period
 
 
-@pytest.mark.parametrize("v", ["14m", "8d", "0h", "2x", "", "cron:61 * * * *", "cron:* * * *"])
+@pytest.mark.parametrize(
+    "v", ["14m", "8d", "0h", "2x", "", "cron:61 * * * *", "cron:* * * *", "15m\n", "١٥m", " 15m"]
+)
 def test_invalid(v):
     with pytest.raises(ValueError):
         parse_report_every(v)
@@ -86,25 +88,42 @@ def test_profile_ok():
     assert profile().languages == ["en"]
 
 
-def test_profile_limits():
-    with pytest.raises(ValidationError):
-        profile(queries={"en": [f"query {i}" for i in range(9)]})
-    with pytest.raises(ValidationError):
-        profile(queries={"en": ["a", "bb"]})  # fewer than 3 / too short
-    with pytest.raises(ValidationError):
-        profile(keywords_must_any=["ai", "fomc", "powell", "rates", "inflation"])
-    with pytest.raises(ValidationError):
-        profile(keywords_must_any=["fed", "fomc"])
-    with pytest.raises(ValidationError):
-        profile(entities=["spy"])
-    with pytest.raises(ValidationError):
-        profile(entities=[f"ENT{i}" for i in range(11)])
-    with pytest.raises(ValidationError):
-        profile(source_ids=[f"s{i}" for i in range(16)])
-    with pytest.raises(ValidationError):
-        profile(proposed_feeds=[f"https://e.com/{i}.xml" for i in range(6)])
-    with pytest.raises(ValidationError):
-        profile(extra_field=1)
+@pytest.mark.parametrize(
+    "over,match",
+    [
+        ({"queries": {"en": [f"query {i}" for i in range(9)]}}, "3-8 entries"),
+        ({"queries": {"en": ["fed rates", "fomc"]}}, "3-8 entries"),
+        ({"queries": {"en": ["a", "bb", "ccc"]}}, "2-80 characters"),
+        ({"keywords_must_any": ["ai", "fomc", "powell", "rates", "inflation"]}, "at least 3"),
+        ({"keywords_must_any": ["fed", "fomc"]}, "at least 5"),
+        ({"keywords_must_any": [f"kw{i}" for i in range(21)]}, "at most 20"),
+        ({"entities": [f"ENT{i}" for i in range(11)]}, "at most 10 entities"),
+        ({"entities": ["x" * 81]}, "exceeds 80"),
+        ({"source_ids": [f"s{i}" for i in range(16)]}, "at most 15"),
+        ({"proposed_feeds": [f"https://e.com/{i}.xml" for i in range(6)]}, "at most 5"),
+        ({"extra_field": 1}, "Extra inputs"),
+    ],
+)
+def test_profile_limits(over, match):
+    with pytest.raises(ValidationError, match=match):
+        profile(**over)
+
+
+def test_entities_accepted_and_normalized():
+    p = profile(entities=["SPY", "nvidia", "Fed", "3M", "Federal Reserve"])
+    assert p.entities == ["SPY", "nvidia", "Fed", "3M", "Federal Reserve"]
+    assert profile(entities=["SPY", "spy", " SPY ", ""]).entities == ["SPY"]
+    assert profile(entities=["  Fed  "]).entities == ["Fed"]
+
+
+def test_invalid_timezone():
+    s = parse_report_every("2h")
+    for fn in (report_period_s, fetch_every_s, next_report_after):
+        with pytest.raises(ValueError, match="unknown timezone"):
+            fn(s, "Mars/Olympus", NOW)
+    c = parse_report_every("cron:0 8 * * *")
+    with pytest.raises(ValueError, match="unknown timezone"):
+        next_report_after(c, "Mars/Olympus", NOW)
 
 
 def test_profile_query_language_must_be_declared():
