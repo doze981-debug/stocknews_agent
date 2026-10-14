@@ -1,0 +1,17 @@
+{"status": "ok", "message": {"total-results": 3, "items": [
+ {"DOI": "10.1000/XYZ.2024.55",
+  "title": ["Volatility Forecasting with Transformers"],
+  "abstract": "<jats:p>We study <jats:italic>realized</jats:italic> volatility &amp; forecasting.</jats:p>",
+  "author": [{"given": "Jane", "family": "Doe"}, {"name": "ACME Lab"}],
+  "container-title": ["Journal of Financial Data"],
+  "published": {"date-parts": [[2024, 10, 2]]}},
+ {"DOI": "10.2000/abc",
+  "title": ["Month Only Paper"],
+  "author": [{"family": "Solo"}],
+  "container-title": [],
+  "issued": {"date-parts": [[2024, 9]]}},
+ {"DOI": "10.3000/nodate",
+  "title": ["No Date Paper"],
+  "issued": {"date-parts": [[null]]}},
+ {"DOI": "10.4000/notitle", "title": []}
+]}}

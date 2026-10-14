@@ -1,0 +1,23 @@
+{"meta": {"count": 3}, "results": [
+ {"id": "https://openalex.org/W111",
+  "doi": "https://doi.org/10.1000/XYZ.2024.55",
+  "title": "Volatility Forecasting with Transformers",
+  "publication_date": "2024-10-02",
+  "abstract_inverted_index": {"We": [0], "study": [1], "volatility": [2, 5], "forecasting;": [3], "realized": [4], "is": [6], "hard.": [7]},
+  "authorships": [{"author": {"display_name": "Jane Doe"}}, {"author": {"display_name": "John Roe"}}],
+  "primary_location": {"landing_page_url": "https://doi.org/10.1000/xyz.2024.55", "source": {"display_name": "Journal of Financial Data"}}},
+ {"id": "https://openalex.org/W222",
+  "doi": null,
+  "title": "Portfolio Risk Without a DOI",
+  "publication_date": "2024-10-03",
+  "abstract_inverted_index": null,
+  "authorships": [{"author": {"display_name": "Ann Lee"}}],
+  "primary_location": {"landing_page_url": "https://arxiv.org/abs/2410.05555v1", "source": null},
+  "locations": []},
+ {"id": "https://openalex.org/W333",
+  "doi": null,
+  "title": "Orphan Work",
+  "publication_date": null,
+  "authorships": [],
+  "primary_location": null}
+]}

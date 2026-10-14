@@ -18,6 +18,7 @@ members = [
     "newsagent-provider-finnhub",
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
+    "newsagent-provider-scholar",
     "newsagent-scheduler",
     "newsagent-sink-alert",
     "newsagent-sink-digest",
@@ -1938,6 +1939,29 @@ requires-dist = [
 name = "newsagent-provider-rss"
 version = "0.1.0"
 source = { editable = "providers/rss" }
+dependencies = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-provider-scholar"
+version = "0.1.0"
+source = { editable = "providers/scholar" }
 dependencies = [
     { name = "feedparser" },
     { name = "httpx" },

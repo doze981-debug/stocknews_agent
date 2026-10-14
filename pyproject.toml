@@ -29,6 +29,7 @@ newsagent-plugins = { workspace = true }
 newsagent-provider-rss = { workspace = true }
 newsagent-provider-gdelt = { workspace = true }
 newsagent-provider-finnhub = { workspace = true }
+newsagent-provider-scholar = { workspace = true }
 newsagent-ingestor = { workspace = true }
 newsagent-scheduler = { workspace = true }
 newsagent-enricher = { workspace = true }
