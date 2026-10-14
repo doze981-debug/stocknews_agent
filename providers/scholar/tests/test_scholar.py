@@ -56,8 +56,16 @@ def client(calls: list[httpx.Request] | None = None, **overrides) -> httpx.Async
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
+SLEEPS: list[float] = []
+
+
+async def _fake_sleep(s: float) -> None:
+    SLEEPS.append(s)
+
+
 def provider() -> ScholarProvider:
-    return ScholarProvider(now=lambda: NOW)
+    SLEEPS.clear()
+    return ScholarProvider(now=lambda: NOW, sleep=_fake_sleep)
 
 
 async def test_arxiv_parse():
@@ -226,3 +234,103 @@ async def test_invalid_params_raise():
             await provider().fetch(topic(), {"mode": "catalog", "backend": "arxiv"}, c)
         with pytest.raises(ProviderError):
             await provider().fetch(topic(queries=[]), {"mode": "query"}, c)
+
+
+async def test_query_is_sanitized_to_single_phrase():
+    calls: list[httpx.Request] = []
+    evil = 'x" OR all:"y\\") AND (cat:z'
+    async with client(calls) as c:
+        await provider().fetch(topic(queries=[evil]), {"mode": "query"}, c)
+    sq = next(r for r in calls if r.url.host == "export.arxiv.org").url.params["search_query"]
+    phrase = sq.split(" AND submittedDate")[0]
+    assert phrase.startswith('all:"') and phrase.endswith('"')
+    assert phrase.count('"') == 2 and "\\" not in phrase
+
+
+async def test_invalid_category_rejected():
+    async with client() as c:
+        with pytest.raises(ProviderError):
+            await provider().fetch(
+                topic(), {"mode": "catalog", "backend": "arxiv", "category": "q-fin OR all:x"}, c
+            )
+
+
+async def test_arxiv_summary_keeps_angle_brackets():
+    xml = (
+        (FIX / "arxiv.xml")
+        .read_bytes()
+        .replace(
+            b"An abstract for a paper that has no DOI.",
+            b"We show x &lt; 5 and y &gt; 3 hold.",
+        )
+    )
+    async with client(**{"export.arxiv.org": ("application/atom+xml", xml)}) as c:
+        items = await provider().fetch(
+            topic(), {"mode": "catalog", "backend": "arxiv", "category": "q-fin"}, c
+        )
+    assert items[1].summary == "We show x < 5 and y > 3 hold."
+
+
+async def test_crossref_drops_abstract_title():
+    body = b'{"message":{"items":[{"DOI":"10.1/a","title":["T"],' + (
+        b'"abstract":"<jats:title>Abstract</jats:title><jats:p>Body text.</jats:p>"}]}}'
+    )
+    async with client(**{"api.crossref.org": ("application/json", body)}) as c:
+        items = await provider().fetch(
+            topic(), {"mode": "catalog", "backend": "crossref", "query": "q"}, c
+        )
+    assert items[0].summary == "Body text."
+
+
+def test_date_converts_non_utc_to_utc():
+    from newsagent.providers.scholar import _date
+
+    assert _date("2024-10-02T23:30:00+02:00") == datetime(2024, 10, 2, 21, 30, tzinfo=UTC)
+    assert _date("2024-10-02T23:30:00+02:00").utcoffset().total_seconds() == 0
+
+
+def test_rebuild_skips_non_int_positions():
+    from newsagent.providers.scholar import _rebuild_abstract
+
+    assert _rebuild_abstract({"a": [0, "x", None], "b": [1]}) == "a b"
+
+
+@pytest.mark.parametrize("days", ["abc", None, -1, 0, True, [1]])
+async def test_bad_days_raises_provider_error(days):
+    async with client() as c:
+        with pytest.raises(ProviderError):
+            await provider().fetch(topic(), {"mode": "query", "days": days}, c)
+
+
+async def test_days_override():
+    calls: list[httpx.Request] = []
+    async with client(calls) as c:
+        await provider().fetch(
+            topic(), {"mode": "catalog", "backend": "openalex", "query": "v", "days": 2}, c
+        )
+    assert calls[0].url.params["filter"] == "from_publication_date:2024-10-08"
+
+
+async def test_partial_backend_failure_in_query_mode():
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "export.arxiv.org":
+            return httpx.Response(400)
+        return httpx.Response(200, content=(FIX / "openalex.json").read_bytes())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        items = await provider().fetch(topic(), {"mode": "query"}, c)
+    assert len(items) == 3
+
+    def all_fail(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(all_fail)) as c:
+        with pytest.raises(ProviderError):
+            await provider().fetch(topic(), {"mode": "query"}, c)
+
+
+async def test_arxiv_calls_are_spaced():
+    async with client() as c:
+        p = provider()
+        await p.fetch(topic(queries=["a", "b", "c"]), {"mode": "query"}, c)
+    assert SLEEPS == [3.0, 3.0]

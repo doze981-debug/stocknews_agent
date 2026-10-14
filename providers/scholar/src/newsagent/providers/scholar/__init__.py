@@ -8,9 +8,10 @@ Items with a DOI get the canonical URL ``https://doi.org/<doi lowercase>`` so th
 from different backends dedups by URL; otherwise the unversioned arXiv ``abs`` URL is used.
 """
 
+import asyncio
 import html
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
@@ -60,13 +61,33 @@ def _arxiv_abs(arxiv_id: str) -> str:
     return f"https://arxiv.org/abs/{arxiv_id}"
 
 
-def _clean(text) -> str | None:
+_JATS_ABSTRACT_TITLE = re.compile(
+    r"^\s*<(?:jats:)?title>\s*abstract\s*</(?:jats:)?title>", re.IGNORECASE
+)
+_CAT = re.compile(r"^[A-Za-z0-9.\-*]+$")
+ARXIV_MIN_GAP_S = 3.0
+
+
+def _clean(text, *, markup: bool = False) -> str | None:
+    """Normalise whitespace; strip tags only when the source is known to carry markup."""
     if not isinstance(text, str):
         return None
-    text = _WS.sub(" ", html.unescape(_TAG.sub(" ", text))).strip()
-    # tags were replaced by spaces; undo the space they leave before punctuation
-    text = re.sub(r"\s+([.,;:!?)])", r"\1", text)
+    if markup:
+        text = _JATS_ABSTRACT_TITLE.sub("", text)
+        text = html.unescape(_TAG.sub(" ", text))
+    text = _WS.sub(" ", text).strip()
+    if markup:
+        # tags were replaced by spaces; undo the space they leave before punctuation
+        text = re.sub(r"\s+([.,;:!?)])", r"\1", text)
     return text[:SUMMARY_MAX] or None
+
+
+def _phrase(text: str) -> str:
+    """Quote user text as a single arXiv phrase; quotes/backslashes can't break out."""
+    cleaned = _WS.sub(" ", text.replace('"', " ").replace("\\", " ")).strip()
+    if not cleaned:
+        raise ProviderError("scholar: query empty after sanitisation")
+    return f'all:"{cleaned}"'
 
 
 def _title(text) -> str:
@@ -78,7 +99,7 @@ def _date(value) -> datetime | None:
     try:
         if isinstance(value, str):
             dt = datetime.fromisoformat(value)
-            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
         if isinstance(value, list) and value and value[0]:
             y, m, d = (list(value) + [1, 1])[:3]
             return datetime(int(y), int(m or 1), int(d or 1), tzinfo=UTC)
@@ -93,7 +114,8 @@ def _rebuild_abstract(inv) -> str | None:
     slots: dict[int, str] = {}
     for word, positions in inv.items():
         for pos in positions or []:
-            slots[pos] = word
+            if isinstance(pos, int) and not isinstance(pos, bool):
+                slots[pos] = word
     return _clean(" ".join(slots[i] for i in sorted(slots)))
 
 
@@ -183,7 +205,7 @@ def parse_crossref(data: dict) -> list[ProviderItem]:
             ProviderItem(
                 url=f"https://doi.org/{doi}",
                 title=title,
-                summary=_clean(w.get("abstract")),
+                summary=_clean(w.get("abstract"), markup=True),
                 published_at=_date(parts),
                 payload=_payload(f"doi:{doi}", authors, venues[0] if venues else None),
             )
@@ -194,12 +216,25 @@ def parse_crossref(data: dict) -> list[ProviderItem]:
 class ScholarProvider:
     name: ClassVar[str] = "scholar"
 
-    def __init__(self, now: Callable[[], datetime] = _now) -> None:
+    def __init__(
+        self,
+        now: Callable[[], datetime] = _now,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         self._now = now
+        self._sleep = sleep
 
     async def _arxiv(
-        self, http: httpx.AsyncClient, terms: str, since: datetime, until: datetime
+        self,
+        http: httpx.AsyncClient,
+        terms: str,
+        since: datetime,
+        until: datetime,
+        ctx: dict,
     ) -> list[ProviderItem]:
+        if ctx.get("arxiv_calls"):
+            await self._sleep(ARXIV_MIN_GAP_S)
+        ctx["arxiv_calls"] = ctx.get("arxiv_calls", 0) + 1
         window = f"submittedDate:[{since:%Y%m%d%H%M} TO {until:%Y%m%d%H%M}]"
         resp = await get_with_retry(
             http,
@@ -252,10 +287,17 @@ class ScholarProvider:
     ) -> list[ProviderItem]:
         mode = params.get("mode", "query")
         until = self._now().astimezone(UTC)
-        since = until - timedelta(days=int(params.get("days", WINDOW_DAYS)))
+        try:
+            days = float(params.get("days", WINDOW_DAYS))
+            if isinstance(params.get("days"), bool) or not 0 < days <= 3650:
+                raise ValueError
+            since = until - timedelta(days=days)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ProviderError(f"scholar: invalid days {params.get('days')!r}") from e
+        ctx: dict = {}
         batches: list[list[ProviderItem]] = []
         if mode == "catalog":
-            batches.append(await self._catalog(params, http, since, until))
+            batches.append(await self._catalog(params, http, since, until, ctx))
         elif mode == "query":
             queries = [q.strip() for q in topic.queries if q.strip()][:MAX_QUERIES]
             if not queries:
@@ -263,7 +305,7 @@ class ScholarProvider:
             errors: list[ProviderError] = []
             for q in queries:
                 for call in (
-                    lambda q=q: self._arxiv(http, f'all:"{q}"', since, until),
+                    lambda q=q: self._arxiv(http, _phrase(q), since, until, ctx),
                     lambda q=q: self._openalex(http, q, since),
                 ):
                     try:
@@ -284,19 +326,21 @@ class ScholarProvider:
                     items.append(item)
         return items
 
-    async def _catalog(self, params, http, since, until) -> list[ProviderItem]:
+    async def _catalog(self, params, http, since, until, ctx) -> list[ProviderItem]:
         backend = params.get("backend")
         if backend not in BACKENDS:
             raise ProviderError(f"scholar: unknown backend {backend!r}")
         query = (params.get("query") or "").strip()
         if backend == "arxiv":
             category = (params.get("category") or "").strip()
+            if category and not _CAT.match(category):
+                raise ProviderError(f"scholar: invalid arxiv category {category!r}")
             terms = f"cat:{category}.*" if category and "." not in category else f"cat:{category}"
             if not category:
                 if not query:
                     raise ProviderError("scholar arxiv catalog requires category or query")
-                terms = f'all:"{query}"'
-            return await self._arxiv(http, terms, since, until)
+                terms = _phrase(query)
+            return await self._arxiv(http, terms, since, until, ctx)
         if not query:
             raise ProviderError(f"scholar {backend} catalog requires query")
         if backend == "openalex":
