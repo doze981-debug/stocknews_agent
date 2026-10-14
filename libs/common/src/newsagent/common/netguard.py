@@ -9,8 +9,10 @@ Layers:
   is no second resolution, so DNS rebinding cannot swap the target. TLS verification
   and SNI still use the original hostname (httpcore passes it to ``start_tls``).
 * ``GuardedClient`` (returned by ``make_http_client``): follows redirects manually
-  (max 5), re-validating each hop; caps the response size (``http_max_bytes``) and,
-  for non-streamed requests, the total request time.
+  (max 5), re-validating each hop; forces ``Accept-Encoding: identity`` and inflates
+  any gzip/deflate body itself in bounded steps; caps the decoded body size
+  (``http_max_bytes``); enforces an absolute total deadline per request, also for
+  ``client.stream()``.
 
 ``NETGUARD_ALLOW_HOSTS`` lets named hosts bypass the IP and port checks, but only with
 ``ENV=dev``; in prod it is ignored with a warning.
@@ -28,8 +30,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import socket
 import typing
+import zlib
 from collections.abc import AsyncIterator, Iterable
 
 import httpcore
@@ -50,6 +54,13 @@ ALLOWED_PORTS = frozenset({80, 443})
 MAX_REDIRECTS = 5
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# Not covered (or not reliably) by the ipaddress flags: documentation prefix (RFC 9637)
+# and the deprecated IPv4-compatible block ::/96 (which also holds :: and ::1).
+_DENY_V6 = (ipaddress.ip_network("3fff::/20"), ipaddress.ip_network("::/96"))
+_NUMERIC_HOST = re.compile(r"^[0-9][0-9a-fA-FxX.]*$")
+_INFLATE_CHUNK = 64 * 1024
+_IDENTITY = frozenset({"", "identity"})
+_INFLATABLE = frozenset({"gzip", "x-gzip", "deflate"})
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -76,7 +87,8 @@ def is_public_ip(ip: IPAddress) -> bool:
     """True only for globally routable unicast addresses.
 
     IPv6 addresses that embed an IPv4 address (IPv4-mapped, NAT64, 6to4) are judged by
-    the embedded address.
+    the embedded address; IPv4-compatible (::/96), Teredo, documentation and
+    site-local addresses are always refused.
     """
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
@@ -85,7 +97,7 @@ def is_public_ip(ip: IPAddress) -> bool:
             return is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
         if ip.sixtofour is not None:
             return is_public_ip(ip.sixtofour)
-        if ip.is_site_local:
+        if ip.teredo is not None or ip.is_site_local or any(ip in n for n in _DENY_V6):
             return False
     return bool(
         ip.is_global
@@ -99,10 +111,28 @@ def is_public_ip(ip: IPAddress) -> bool:
 
 
 def _parse_ip(host: str) -> IPAddress | None:
+    """Parse an IP literal, including the legacy IPv4 forms libc accepts.
+
+    ``2130706433``, ``0x7f.1``, ``0177.0.0.1`` and ``127.1`` all mean 127.0.0.1 to
+    ``getaddrinfo``/``inet_aton``, so they must be judged as IPs, not hostnames.
+    """
+    text = host.strip("[]").split("%", 1)[0]
     try:
-        return ipaddress.ip_address(host.strip("[]").split("%", 1)[0])
+        return ipaddress.ip_address(text)
     except ValueError:
-        return None
+        pass
+    if _NUMERIC_HOST.match(text):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(text))
+        except OSError:
+            return None
+    return None
+
+
+def _redact(url: httpx.URL) -> str:
+    """scheme://host[:port] only: paths and queries may carry secrets (bot tokens)."""
+    port = f":{url.port}" if url.port else ""
+    return f"{url.scheme}://{url.host}{port}"
 
 
 async def resolve_public(host: str, port: int, allow_hosts: set[str]) -> list[str]:
@@ -144,14 +174,14 @@ def check_url(url: httpx.URL, allow_hosts: typing.AbstractSet[str]) -> None:
     """Static checks that need no DNS: scheme, port, literal IP host."""
     scheme = url.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
-        raise _block("scheme", f"scheme {scheme!r} not allowed: {url}")
+        raise _block("scheme", f"scheme {scheme!r} not allowed")
     host = url.host.lower()
     if not host:
-        raise _block("scheme", f"URL without host: {url}")
+        raise _block("invalid_url", "URL without host")
     allowed = host in allow_hosts
     port = url.port or _DEFAULT_PORTS[scheme]
     if port not in ALLOWED_PORTS and not allowed:
-        raise _block("port", f"port {port} not allowed: {url}")
+        raise _block("port", f"port {port} not allowed: {_redact(url)}")
     ip = _parse_ip(host)
     if ip is not None and not allowed and not is_public_ip(ip):
         raise _block("private_ip", f"{host} is not a public address")
@@ -257,17 +287,96 @@ class GuardedTransport(httpx.AsyncBaseTransport):
         await self._pool.aclose()
 
 
-class _LimitedStream(httpx.AsyncByteStream):
-    """Raw response stream with a running byte counter."""
+class _Inflater:
+    """gzip/deflate decoder that never emits more than ``_INFLATE_CHUNK`` per step.
 
-    def __init__(self, inner: httpx.AsyncByteStream, max_bytes: int, url: httpx.URL) -> None:
+    httpx's own decoders inflate a whole network chunk at once (a 64 KB chunk of a
+    zip bomb can become ~64 MB before any size check), so compressed bodies are
+    decoded here, under the byte cap, and handed to httpx as identity.
+    """
+
+    def __init__(self, encoding: str) -> None:
+        self._deflate = encoding == "deflate"
+        self._first = True
+        wbits = zlib.MAX_WBITS if self._deflate else 16 + zlib.MAX_WBITS
+        self._obj = zlib.decompressobj(wbits)
+
+    def feed(self, data: bytes) -> typing.Iterator[bytes]:
+        if not data:
+            return
+        if self._first and self._deflate:
+            # "deflate" is zlib-wrapped per RFC, but some servers send raw deflate.
+            probe = zlib.decompressobj(zlib.MAX_WBITS)
+            try:
+                probe.decompress(data[:2])
+            except zlib.error:
+                self._obj = zlib.decompressobj(-zlib.MAX_WBITS)
+        self._first = False
+        try:
+            while True:
+                out = self._obj.decompress(data, _INFLATE_CHUNK)
+                if out:
+                    yield out
+                data = self._obj.unconsumed_tail
+                if not data and len(out) < _INFLATE_CHUNK:
+                    return
+        except zlib.error as exc:
+            raise httpx.DecodingError(f"invalid compressed body: {exc}") from exc
+
+    def flush(self) -> bytes:
+        try:
+            return self._obj.flush()
+        except zlib.error as exc:
+            raise httpx.DecodingError(f"invalid compressed body: {exc}") from exc
+
+
+class _InflatingStream(httpx.AsyncByteStream):
+    def __init__(self, inner: httpx.AsyncByteStream, encoding: str) -> None:
+        self._inner = inner
+        self._inflater = _Inflater(encoding)
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._inner:
+            for out in self._inflater.feed(chunk):
+                yield out
+        tail = self._inflater.flush()
+        if tail:
+            yield tail
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class _LimitedStream(httpx.AsyncByteStream):
+    """Decoded response stream with a running byte counter and an absolute deadline."""
+
+    def __init__(
+        self,
+        inner: httpx.AsyncByteStream,
+        max_bytes: int,
+        url: httpx.URL,
+        deadline: float | None,
+    ) -> None:
         self._inner = inner
         self._max = max_bytes
         self._url = url
+        self._deadline = deadline
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         total = 0
-        async for chunk in self._inner:
+        chunks = self._inner.__aiter__()
+        while True:
+            try:
+                async with asyncio.timeout_at(self._deadline) as cm:
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                return
+            except TimeoutError as exc:
+                if cm.expired():
+                    raise httpx.ReadTimeout(
+                        f"total timeout exceeded reading {_redact(self._url)}"
+                    ) from exc
+                raise
             total += len(chunk)
             if total > self._max:
                 raise _too_large(self._url, self._max)
@@ -280,7 +389,11 @@ class _LimitedStream(httpx.AsyncByteStream):
 def _too_large(url: httpx.URL, max_bytes: int) -> ResponseTooLarge:
     return typing.cast(
         ResponseTooLarge,
-        _block("too_large", f"response from {url} exceeds {max_bytes} bytes", ResponseTooLarge),
+        _block(
+            "too_large",
+            f"response from {_redact(url)} exceeds {max_bytes} bytes",
+            ResponseTooLarge,
+        ),
     )
 
 
@@ -288,7 +401,16 @@ _UseClientDefault = type(httpx.USE_CLIENT_DEFAULT)
 
 
 class GuardedClient(httpx.AsyncClient):
-    """AsyncClient that validates every hop, follows redirects itself and caps size."""
+    """AsyncClient that validates every hop, follows redirects itself and caps size.
+
+    Every request is sent with ``Accept-Encoding: identity`` (caller headers are
+    overridden). A server that compresses anyway gets its gzip/deflate body inflated
+    here under the byte cap; any other encoding is refused (reason ``encoding``).
+
+    ``total_timeout_s`` is an absolute deadline per request covering connect, every
+    redirect hop and the whole body, also for ``client.stream()``: once it passes, the
+    next body read raises ``httpx.ReadTimeout``.
+    """
 
     def __init__(
         self,
@@ -318,24 +440,41 @@ class GuardedClient(httpx.AsyncClient):
         # The client-level follow_redirects is False (httpx must never follow on its
         # own); by default *we* follow, re-validating each hop.
         follow = True if isinstance(follow_redirects, _UseClientDefault) else follow_redirects
-        if stream or self._total_timeout_s is None:
-            return await self._send_guarded(request, stream=stream, auth=auth, follow=follow)
+        deadline = (
+            None
+            if self._total_timeout_s is None
+            else asyncio.get_running_loop().time() + self._total_timeout_s
+        )
         try:
-            async with asyncio.timeout(self._total_timeout_s) as cm:
-                return await self._send_guarded(request, stream=False, auth=auth, follow=follow)
+            async with asyncio.timeout_at(deadline) as cm:
+                response = await self._send_guarded(
+                    request, auth=auth, follow=follow, deadline=deadline
+                )
         except TimeoutError as exc:
             if cm.expired():
                 raise httpx.TimeoutException(
                     f"total timeout of {self._total_timeout_s}s exceeded", request=request
                 ) from exc
             raise
+        if not stream:
+            try:
+                await response.aread()  # body goes through _LimitedStream (cap + deadline)
+                # A response built from in-memory bytes (e.g. MockTransport) is already
+                # decoded and never touches the stream; check the final size too.
+                if len(response.content) > self._max_bytes:
+                    raise _too_large(response.url, self._max_bytes)
+            except BaseException:
+                await response.aclose()
+                raise
+        return response
 
     async def _send_guarded(
-        self, request: httpx.Request, *, stream: bool, auth: typing.Any, follow: bool
+        self, request: httpx.Request, *, auth: typing.Any, follow: bool, deadline: float | None
     ) -> httpx.Response:
         history: list[httpx.Response] = []
         while True:
             check_url(request.url, self._allow)
+            request.headers["Accept-Encoding"] = "identity"
             response = await super().send(request, stream=True, auth=auth, follow_redirects=False)
             try:
                 response.history = list(history)
@@ -344,37 +483,37 @@ class GuardedClient(httpx.AsyncClient):
                     if len(history) >= self._guard_max_redirects:
                         raise _block(
                             "redirect_limit",
-                            f"more than {self._guard_max_redirects} redirects from {request.url}",
+                            f"more than {self._guard_max_redirects} redirects "
+                            f"from {_redact(request.url)}",
                         )
                     await response.aclose()
                     history.append(response)
                     request = next_request
                     continue
-                self._limit(response)
-                if not stream:
-                    await self._read_limited(response)
+                self._guard_body(response, deadline)
                 return response
             except BaseException:
                 await response.aclose()
                 raise
 
-    def _limit(self, response: httpx.Response) -> None:
+    def _guard_body(self, response: httpx.Response, deadline: float | None) -> None:
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding not in _IDENTITY and encoding not in _INFLATABLE:
+            raise _block(
+                "encoding",
+                f"unsupported content-encoding {encoding!r} from {_redact(response.url)}",
+            )
         declared = response.headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > self._max_bytes:
             raise _too_large(response.url, self._max_bytes)
         assert isinstance(response.stream, httpx.AsyncByteStream)
-        response.stream = _LimitedStream(response.stream, self._max_bytes, response.url)
-
-    async def _read_limited(self, response: httpx.Response) -> None:
-        # Count decoded bytes too, so a small compressed body cannot inflate unbounded.
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in response.aiter_bytes():
-            total += len(chunk)
-            if total > self._max_bytes:
-                raise _too_large(response.url, self._max_bytes)
-            chunks.append(chunk)
-        response._content = b"".join(chunks)
+        stream: httpx.AsyncByteStream = response.stream
+        if encoding in _INFLATABLE:
+            stream = _InflatingStream(stream, encoding)
+            # httpx must not decode again; the declared length no longer applies.
+            del response.headers["content-encoding"]
+            response.headers.pop("content-length", None)
+        response.stream = _LimitedStream(stream, self._max_bytes, response.url, deadline)
 
 
 def effective_allow_hosts(settings: Settings) -> set[str]:

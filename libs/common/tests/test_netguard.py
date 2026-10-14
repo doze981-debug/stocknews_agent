@@ -5,7 +5,6 @@ import httpcore
 import httpx
 import pytest
 from newsagent.common import netguard
-from newsagent.common.metrics import NETGUARD_BLOCKED
 from newsagent.common.netguard import (
     GuardedBackend,
     GuardedTransport,
@@ -17,6 +16,7 @@ from newsagent.common.netguard import (
     resolve_public,
 )
 from newsagent.common.settings import Settings
+from prometheus_client import REGISTRY
 
 
 def _settings(**kw) -> Settings:
@@ -24,7 +24,8 @@ def _settings(**kw) -> Settings:
 
 
 def _blocked(reason: str) -> float:
-    return NETGUARD_BLOCKED.labels(reason=reason)._value.get()
+    value = REGISTRY.get_sample_value("netguard_blocked_total", {"reason": reason})
+    return value or 0.0
 
 
 # --- IP classification -------------------------------------------------------
@@ -54,6 +55,12 @@ def _blocked(reason: str) -> float:
         "::ffff:169.254.169.254",
         "64:ff9b::7f00:1",  # NAT64 of 127.0.0.1
         "2002:7f00:1::1",  # 6to4 of 127.0.0.1
+        "::127.0.0.1",  # IPv4-compatible (deprecated)
+        "::8.8.8.8",  # IPv4-compatible, even if the embedded address is public
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",  # Teredo
+        "64:ff9b:1::1",  # local-use NAT64
+        "3fff::1",  # documentation (RFC 9637)
+        "2001:db8::1",  # documentation
     ],
 )
 def test_private_rejected(ip):
@@ -454,3 +461,147 @@ async def test_real_transport_dials_allowlisted_local_server():
     finally:
         server.close()
         await server.wait_closed()
+
+
+# --- fix round 1 regressions ------------------------------------------------
+
+
+@pytest.mark.parametrize("host", ["2130706433", "0x7f.1", "127.1", "0177.0.0.1"])
+async def test_numeric_ipv4_forms_blocked_by_resolver(host):
+    # Real getaddrinfo: numeric hosts are parsed locally, no network involved.
+    with pytest.raises(UnsafeURLError) as ei:
+        await resolve_public(host, 80, set())
+    assert ei.value.reason == "private_ip"
+
+
+@pytest.mark.parametrize("host", ["2130706433", "0x7f.1", "127.1"])
+async def test_numeric_ipv4_forms_blocked_without_dns(host):
+    async with make_http_client(_settings(), transport=_mock(lambda r: httpx.Response(200))) as c:
+        with pytest.raises(UnsafeURLError) as ei:
+            await c.get(f"http://{host}/")
+    assert ei.value.reason == "private_ip"
+
+
+def test_url_without_host_is_invalid_url():
+    before = _blocked("invalid_url")
+    with pytest.raises(UnsafeURLError) as ei:
+        netguard.check_url(httpx.URL("http:///path"), set())
+    assert ei.value.reason == "invalid_url"
+    assert _blocked("invalid_url") == before + 1
+
+
+async def test_requests_force_identity_encoding():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("accept-encoding"))
+        if request.url.path == "/a":
+            return httpx.Response(302, headers={"Location": "/b"})
+        return httpx.Response(200)
+
+    async with make_http_client(_settings(), transport=_mock(handler)) as c:
+        await c.get("https://example.com/a", headers={"Accept-Encoding": "gzip, br"})
+    assert seen == ["identity", "identity"]
+
+
+def _gzip_bomb_handler(decoded_size: int):
+    import gzip
+
+    bomb = gzip.compress(b"\0" * decoded_size)
+
+    def handler(request):
+        async def gen():  # no Content-Length, server ignores identity
+            for i in range(0, len(bomb), 1024):
+                yield bomb[i : i + 1024]
+
+        return httpx.Response(200, content=gen(), headers={"Content-Encoding": "gzip"})
+
+    return handler
+
+
+async def test_streaming_gzip_bomb_rejected():
+    handler = _gzip_bomb_handler(20_000_000)  # ~20 KB on the wire
+    client = make_http_client(_settings(), transport=_mock(handler))
+    async with client, client.stream("GET", "https://example.com/") as r:
+        with pytest.raises(ResponseTooLarge):
+            async for _ in r.aiter_bytes():
+                pass
+
+
+async def test_gzip_inflation_bounded_per_chunk():
+    """The decoder must never materialise much more than the cap in one step."""
+    sizes = []
+    handler = _gzip_bomb_handler(50_000_000)
+    client = make_http_client(_settings(), transport=_mock(handler))
+    async with client, client.stream("GET", "https://example.com/") as r:
+        with pytest.raises(ResponseTooLarge):
+            async for chunk in r.aiter_bytes():
+                sizes.append(len(chunk))
+    assert sizes
+    assert max(sizes) <= 256 * 1024
+
+
+async def test_gzip_small_body_decoded_ok():
+    import gzip
+
+    def handler(request):
+        return httpx.Response(
+            200, content=gzip.compress(b"hello" * 100), headers={"Content-Encoding": "gzip"}
+        )
+
+    async with make_http_client(_settings(), transport=_mock(handler)) as c:
+        r = await c.get("https://example.com/")
+    assert r.content == b"hello" * 100
+
+
+async def test_deflate_body_decoded_ok():
+    import zlib
+
+    def handler(request):
+        return httpx.Response(
+            200, content=zlib.compress(b"abc" * 100), headers={"Content-Encoding": "deflate"}
+        )
+
+    async with make_http_client(_settings(), transport=_mock(handler)) as c:
+        r = await c.get("https://example.com/")
+    assert r.content == b"abc" * 100
+
+
+async def test_unsupported_encoding_rejected():
+    def handler(request):
+        return httpx.Response(200, content=b"xx", headers={"Content-Encoding": "br"})
+
+    before = _blocked("encoding")
+    async with make_http_client(_settings(), transport=_mock(handler)) as c:
+        with pytest.raises(UnsafeURLError) as ei:
+            await c.get("https://example.com/")
+    assert ei.value.reason == "encoding"
+    assert _blocked("encoding") == before + 1
+
+
+async def test_total_timeout_streaming():
+    import asyncio
+
+    async def handler(request):
+        async def slow():
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+                yield b"x"
+
+        return httpx.Response(200, content=slow())
+
+    client = make_http_client(_settings(), timeout_s=0.15, transport=_mock(handler))
+    async with client, client.stream("GET", "https://example.com/") as r:
+        with pytest.raises(httpx.TimeoutException):
+            async for _ in r.aiter_raw():
+                pass
+
+
+async def test_block_messages_do_not_leak_path():
+    def handler(request):
+        return httpx.Response(200, content=b"x" * 2_000)
+
+    async with make_http_client(_settings(), max_bytes=1_000, transport=_mock(handler)) as c:
+        with pytest.raises(ResponseTooLarge) as ei:
+            await c.get("https://api.example.com/botSECRET/sendMessage")
+    assert "SECRET" not in str(ei.value)

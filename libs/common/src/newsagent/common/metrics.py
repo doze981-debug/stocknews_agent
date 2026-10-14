@@ -21,5 +21,6 @@ MESSAGES_PROCESSED = Counter(
 NETGUARD_BLOCKED = Counter(
     "netguard_blocked",
     "Outbound HTTP requests blocked by netguard",
-    ["reason"],  # scheme, port, private_ip, dns_error, redirect_limit, too_large
+    ["reason"],  # scheme, port, private_ip, dns_error, redirect_limit, too_large,
+    # invalid_url, encoding
 )

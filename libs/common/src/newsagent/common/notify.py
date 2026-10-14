@@ -12,6 +12,7 @@ from typing import Protocol
 
 import aiosmtplib
 import httpx
+from newsagent.common.netguard import UnsafeURLError
 
 TELEGRAM_LIMIT = 4096
 _ELLIPSIS = "…"
@@ -72,6 +73,9 @@ class TelegramNotifier:
             )
         except httpx.HTTPError as exc:
             raise NotifyError(f"telegram send failed: {type(exc).__name__}") from None
+        except UnsafeURLError as exc:
+            # Never propagate the URL: it embeds the bot token.
+            raise NotifyError(f"telegram send failed: blocked ({exc.reason})") from None
         if resp.status_code >= 400:
             raise NotifyError(f"telegram send failed: status={resp.status_code}") from None
 

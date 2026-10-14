@@ -161,3 +161,25 @@ async def test_telegram_truncation_never_cuts_entity(respx_mock):
     body = json.loads(route.calls.last.request.content)["text"]
     assert len(body) <= 4096
     assert body.endswith("&amp;…")
+
+
+async def test_telegram_unsafe_url_becomes_notify_error_without_token():
+    from newsagent.common.netguard import ResponseTooLarge, UnsafeURLError
+
+    class _Boom:
+        def __init__(self, exc):
+            self.exc = exc
+
+        async def post(self, url, **kw):
+            raise self.exc
+
+    for exc in (
+        UnsafeURLError(f"blocked https://api.telegram.org/bot{TOKEN}/x", reason="private_ip"),
+        ResponseTooLarge(f"too big https://api.telegram.org/bot{TOKEN}/x", reason="too_large"),
+    ):
+        n = TelegramNotifier(_Boom(exc), TOKEN, {"me": "42"})
+        with pytest.raises(NotifyError) as ei:
+            await n.send("telegram:me", "s", "t")
+        assert TOKEN not in str(ei.value)
+        assert ei.value.__cause__ is None
+        assert ei.value.__suppress_context__ is True
