@@ -13,3 +13,4 @@ scrape_configs:
           - api:8080
           - sink_alert:8080
           - reporter:8080
+          - profiler:8080

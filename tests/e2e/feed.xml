@@ -5,17 +5,17 @@
     <link>http://fixtures/</link>
     <description>Static feed used by the compose end-to-end smoke test</description>
     <item>
-      <title>E2E Alpha: central bank holds rates steady</title>
+      <title>E2E Alpha: la BCE lascia invariati i tassi di interesse</title>
       <link>http://fixtures/a1</link>
       <guid isPermaLink="true">http://fixtures/a1</guid>
-      <description>Alpha item for the e2e smoke test.</description>
+      <description>Il consiglio direttivo della BCE conferma la politica monetaria.</description>
       <pubDate>Mon, 05 Oct 2026 08:00:00 +0000</pubDate>
     </item>
     <item>
-      <title>E2E Beta: quarterly outlook revised upward</title>
+      <title>E2E Beta: Lagarde, l'inflazione torna verso l'obiettivo</title>
       <link>http://fixtures/a2</link>
       <guid isPermaLink="true">http://fixtures/a2</guid>
-      <description>Beta item for the e2e smoke test.</description>
+      <description>Discorso della presidente della BCE sulla politica monetaria.</description>
       <pubDate>Mon, 05 Oct 2026 09:00:00 +0000</pubDate>
     </item>
   </channel>

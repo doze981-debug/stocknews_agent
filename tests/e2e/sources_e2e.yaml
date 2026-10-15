@@ -1,0 +1,19 @@
+# E2E-only catalog source on the static fixture feed (served by the `fixtures` nginx service).
+# Seeded by the e2e bootstrap command; never part of config/sources_seed.yaml.
+- id: e2e-fixture-feed
+  name: E2E fixture feed
+  domain: fixtures
+  family: press
+  authority: press
+  access: rss
+  provider: rss
+  config:
+    feeds:
+    - http://fixtures/feed.xml
+  languages:
+  - it
+  tags:
+  - e2e
+  min_interval_s: 900
+  status: active
+  verified: 'e2e-fixture'

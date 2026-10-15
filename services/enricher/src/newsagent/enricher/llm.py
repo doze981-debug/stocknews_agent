@@ -64,7 +64,13 @@ def _parse_json(content: str) -> dict:
     return data
 
 
-def _sanitize(data: dict, topic_ids: set[str], model: str) -> LlmResult:
+MOCK_WILDCARD = "*"
+
+
+def _sanitize(data: dict, topic_ids: set[str], model: str, *, wildcard: bool = False) -> LlmResult:
+    """Validate and clamp the LLM output. With `wildcard` (LLM_MOCK_RESPONSE only: e2e and the
+    live demo, whose topic ids are generated at creation) a relevance key "*" applies to every
+    candidate topic without an explicit score; real LLM output never gets this."""
     entities: list[Entity] = []
     raw_entities = data.get("entities")
     for item in raw_entities if isinstance(raw_entities, list) else []:
@@ -84,6 +90,10 @@ def _sanitize(data: dict, topic_ids: set[str], model: str) -> LlmResult:
         v = _num(val)
         if tid in topic_ids and v is not None:
             relevance[tid] = _clamp(v, 0.0, 1.0)
+    star = _num(raw_rel.get(MOCK_WILDCARD)) if wildcard and isinstance(raw_rel, dict) else None
+    if star is not None:
+        for tid in topic_ids - relevance.keys():
+            relevance[tid] = _clamp(star, 0.0, 1.0)
     sent = _num(data.get("sentiment"))
     sentiment = None if sent is None else _clamp(sent, -1.0, 1.0)
     return LlmResult(entities=entities, relevance=relevance, sentiment=sentiment, model=model)
@@ -153,7 +163,9 @@ class LlmEnricher:
         for model in self._models():
             try:
                 content = await self._complete(model, prompt, json_mode=True)
-                return _sanitize(_parse_json(content), topic_ids, model)
+                return _sanitize(
+                    _parse_json(content), topic_ids, model, wildcard=self._mock is not None
+                )
             except Exception as exc:  # noqa: BLE001 - any failure triggers the fallback
                 log.warning("llm_failed", model=model, error=repr(exc))
         return None

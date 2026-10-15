@@ -171,3 +171,23 @@ async def test_summarize_failure_returns_none(redis, tmp_path, monkeypatch):
     monkeypatch.setattr(litellm, "acompletion", fake)
     llm = LlmEnricher("openai/m1", "openai/m2", p, LlmBudget(redis, 10.0))
     assert await llm.summarize(p, {}) is None
+
+
+async def test_mock_wildcard_relevance_applies_to_every_candidate(redis, prompt):
+    # E2E/live demo: topic ids are generated at creation, so the fixed mock uses "*".
+    mock = json.dumps({"entities": [], "relevance": {"*": 0.95, "b": 0.3}, "sentiment": 0})
+    res = await _llm(redis, prompt, mock=mock).enrich("t", "x", [_topic("a"), _topic("b")])
+    assert res is not None
+    assert res.relevance == {"a": 0.95, "b": 0.3}
+
+
+async def test_wildcard_ignored_for_real_llm_output(redis, prompt, monkeypatch):
+    content = json.dumps({"entities": [], "relevance": {"*": 0.95}, "sentiment": 0})
+
+    async def fake(model, **kw):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    llm = LlmEnricher("openai/m1", None, prompt, LlmBudget(redis, 10.0))
+    res = await llm.enrich("t", "x", [_topic("a")])
+    assert res is not None and res.relevance == {}

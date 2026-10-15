@@ -3,8 +3,13 @@
 #   docker compose -f deploy/compose.yml up -d --build
 # Observability: add --profile observability.
 #
-# Config: ../config is mounted read-only at /app/config in every app service (prompts, seeds).
-# Scheduling is DB-driven (topics, sources): the scheduler needs no config file or reload signal.
+# Start order: postgres/redis healthy -> migrate (alembic) -> bootstrap (admin user from
+# ADMIN_API_KEY + verified source catalog) -> app services. Every app service reads Postgres
+# (DATABASE_URL from deploy/.env) and restarts on failure.
+#
+# Config: ../config is mounted read-only at /app/config in every app service (prompts, catalog
+# seed, provider limits in topics.yaml). Topics and sources live in Postgres (API / admin CLI):
+# the scheduler needs no config file or reload signal.
 
 x-app: &app
   image: newsagent:local
@@ -15,6 +20,8 @@ x-app: &app
     - &config-mount ../config:/app/config:ro
   depends_on: &app-deps
     migrate:
+      condition: service_completed_successfully
+    bootstrap:
       condition: service_completed_successfully
     redis:
       condition: service_healthy
@@ -50,8 +57,11 @@ services:
     restart: unless-stopped
 
   rsshub:
-    # TODO: pin a tag or digest via RSSHUB_IMAGE in .env (the default floats on latest).
-    image: ${RSSHUB_IMAGE:-diygod/rsshub:latest}
+    # Pinned release (override with RSSHUB_IMAGE in deploy/.env; never a floating :latest).
+    # ALLOW_USER_SUPPLY_UNSAFE_DOMAIN must stay unset: RSSHub then refuses user-supplied
+    # domains. Only the ingestor's catalog client may reach rsshub:1200
+    # (NETGUARD_INTERNAL_SERVICES); /rsshub/* meta routes are always denied.
+    image: ${RSSHUB_IMAGE:-diygod/rsshub:2026-10-01}
     restart: unless-stopped
 
   migrate:
@@ -62,6 +72,26 @@ services:
       disable: true
     restart: "no"
     depends_on:
+      postgres:
+        condition: service_healthy
+
+  # One-shot, idempotent: admin user from ADMIN_API_KEY (only when no user exists) and the
+  # verified source catalog (config/sources_seed.yaml, upsert).
+  bootstrap:
+    image: newsagent:local
+    env_file: .env
+    command:
+      - sh
+      - -c
+      - python -m newsagent.admin bootstrap && python -m newsagent.admin seed-sources
+    volumes:
+      - *config-mount
+    healthcheck:
+      disable: true
+    restart: "no"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
 
@@ -93,6 +123,10 @@ services:
   sink_alert:
     <<: *app
     command: python -m newsagent.sink_alert
+
+  profiler:
+    <<: *app
+    command: python -m newsagent.profiler
 
   reporter:
     <<: *app

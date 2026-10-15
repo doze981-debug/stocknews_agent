@@ -1,6 +1,11 @@
 # Production override:
 #   docker compose -f deploy/compose.yml -f deploy/compose.prod.yml up -d
 # The api listens on 127.0.0.1:8080 only: put your own reverse proxy (TLS) in front.
+#
+# Start rules with ENV=prod (deploy/.env): the api refuses to start when FEEDBACK_SECRET is
+# missing or shorter than 32 characters, or when no user exists and ADMIN_API_KEY is empty
+# (bootstrap creates the admin user from ADMIN_API_KEY on the first start).
+# NETGUARD_ALLOW_HOSTS is ignored in prod.
 
 x-python-service: &python-service
   environment:
@@ -16,6 +21,7 @@ services:
   enricher: *python-service
   store: *python-service
   sink_alert: *python-service
+  profiler: *python-service
   reporter: *python-service
 
   api:
@@ -24,6 +30,10 @@ services:
       - "127.0.0.1:8080:8080"
 
   migrate:
+    environment:
+      ENV: prod
+
+  bootstrap:
     environment:
       ENV: prod
 

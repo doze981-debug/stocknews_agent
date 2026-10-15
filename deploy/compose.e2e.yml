@@ -1,25 +1,33 @@
-# E2E override. Run from the repo root:
+# E2E override. Run from the repo root, on a FRESH stack (the ingestor's dedup state lives in
+# Redis/Postgres, so a rerun on old volumes sees the fixture articles as already seen):
 #   cp deploy/.env.example deploy/.env
+#   docker compose -f deploy/compose.yml -f deploy/compose.e2e.yml down -v
 #   docker compose -f deploy/compose.yml -f deploy/compose.e2e.yml up -d --build
 #   uv run pytest -m e2e tests/e2e -v
-# Adds a static feed server (fixtures) and a mail catcher (mailpit); app services read
-# tests/e2e/topics_e2e.yaml and use a mocked LLM.
+#
+# Adds a static feed server (`fixtures`, serves tests/e2e) and a mail catcher (`mailpit`).
+# bootstrap also seeds tests/e2e/sources_e2e.yaml (one catalog source on the fixture feed);
+# ENV=dev with NETGUARD_ALLOW_HOSTS=["fixtures"] lets the services reach it. The LLM is mocked:
+# the profiler gets a fixed profile on the fixture source, the enricher a relevance of 0.95 for
+# every candidate topic ("*": topic ids are generated at creation), the reporter a fixed summary.
 
 x-e2e-env: &e2e-env
-  TOPICS_PATH: /app/config/topics.yaml
-  LLM_MOCK_RESPONSE: '{"entities": [], "relevance": {"e2e": 0.95}, "sentiment": 0.0}'
+  ENV: dev
+  LLM_MOCK_RESPONSE: '{"entities": [], "relevance": {"*": 0.95}, "sentiment": 0.0}'
   API_KEY: e2e
+  ADMIN_API_KEY: nsa_e2e_admin_key_0123456789abcdef
+  FEEDBACK_SECRET: e2e-feedback-secret-0123456789abcdef0123
+  PUBLIC_BASE_URL: http://127.0.0.1:8080
+  NETGUARD_ALLOW_HOSTS: '["fixtures"]'
   SMTP_HOST: mailpit
   SMTP_PORT: "1025"
   SMTP_USER: ""
   SMTP_PASSWORD: ""
   SMTP_FROM: newsagent@example.com
-  EMAIL_RECIPIENTS: '{"e2e": "e2e@example.com"}'
+  EMAIL_RECIPIENTS: "{}"
   TELEGRAM_BOT_TOKEN: ""
   TELEGRAM_CHATS: "{}"
   REPORT_LAG_MINUTES: "0"
-
-x-e2e-topics: &e2e-topics ../tests/e2e/topics_e2e.yaml:/app/config/topics.yaml:ro
 
 services:
   fixtures:
@@ -32,39 +40,64 @@ services:
     ports:
       - "127.0.0.1:8025:8025"
 
+  migrate:
+    environment: *e2e-env
+
+  bootstrap:
+    environment: *e2e-env
+    command:
+      - sh
+      - -c
+      - >-
+        python -m newsagent.admin bootstrap && python -m newsagent.admin seed-sources &&
+        python -m newsagent.admin seed-sources --file /app/e2e/sources_e2e.yaml
+    volumes:
+      - ../tests/e2e:/app/e2e:ro
+
   api:
     environment: *e2e-env
-    volumes: [*e2e-topics]
 
   scheduler:
     environment: *e2e-env
-    volumes: [*e2e-topics]
 
   ingestor:
     environment: *e2e-env
-    volumes: [*e2e-topics]
     depends_on:
       fixtures:
         condition: service_started
 
   enricher:
     environment: *e2e-env
-    volumes: [*e2e-topics]
+    depends_on:
+      fixtures:
+        condition: service_started
 
   store:
     environment: *e2e-env
-    volumes: [*e2e-topics]
 
   sink_alert:
     environment: *e2e-env
-    volumes: [*e2e-topics]
     depends_on:
       mailpit:
         condition: service_started
 
+  profiler:
+    environment:
+      <<: *e2e-env
+      LLM_MOCK_RESPONSE: >-
+        {"description": "Politica monetaria della BCE: decisioni sui tassi, comunicati e discorsi.",
+        "languages": ["it"],
+        "queries": {"it": ["politica monetaria BCE", "tassi BCE", "Banca centrale europea"]},
+        "keywords_must_any": ["BCE", "politica monetaria", "tassi", "Lagarde", "inflazione"],
+        "source_ids": ["e2e-fixture-feed"], "search_providers": []}
+    depends_on:
+      fixtures:
+        condition: service_started
+
   reporter:
-    environment: *e2e-env
-    volumes: [*e2e-topics]
+    environment:
+      <<: *e2e-env
+      LLM_MOCK_RESPONSE: Sintesi e2e della politica monetaria BCE.
     depends_on:
       mailpit:
         condition: service_started
