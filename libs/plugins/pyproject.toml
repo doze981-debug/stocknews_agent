@@ -3,7 +3,7 @@ name = "newsagent-plugins"
 version = "0.1.0"
 description = "Provider interface, registry and HTTP helpers for the newsagent pipeline"
 requires-python = ">=3.12"
-dependencies = ["newsagent-contracts", "httpx", "tenacity"]
+dependencies = ["newsagent-contracts", "newsagent-common", "httpx", "tenacity", "redis>=5", "protego"]
 
 [build-system]
 requires = ["hatchling"]
@@ -14,3 +14,4 @@ packages = ["src/newsagent"]
 
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
+newsagent-common = { workspace = true }
