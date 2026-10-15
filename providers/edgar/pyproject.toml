@@ -1,7 +1,7 @@
 [project]
 name = "newsagent-provider-edgar"
 version = "0.1.0"
-description = "edgar edgarly search provider (arxiv, openalex, crossref) for the newsagent pipeline"
+description = "SEC EDGAR filings provider (submissions API and XBRL RSS) for the newsagent pipeline"
 requires-python = ">=3.12"
 dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "defusedxml", "httpx", "structlog", "redis"]
 

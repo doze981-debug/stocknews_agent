@@ -1,9 +1,9 @@
 [project]
 name = "newsagent-provider-eurlex"
 version = "0.1.0"
-description = "eurlex eurlexly search provider (arxiv, openalex, crossref) for the newsagent pipeline"
+description = "EUR-Lex official RSS feeds provider for the newsagent pipeline"
 requires-python = ">=3.12"
-dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "feedparser", "httpx", "structlog"]
+dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "feedparser", "python-dateutil", "httpx", "structlog"]
 
 [project.entry-points."newsagent.providers"]
 eurlex = "newsagent.providers.eurlex:EurLexProvider"

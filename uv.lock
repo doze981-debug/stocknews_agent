@@ -1983,6 +1983,7 @@ dependencies = [
     { name = "newsagent-common" },
     { name = "newsagent-contracts" },
     { name = "newsagent-plugins" },
+    { name = "python-dateutil" },
     { name = "structlog" },
 ]
 
@@ -1993,6 +1994,7 @@ requires-dist = [
     { name = "newsagent-common", editable = "libs/common" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "python-dateutil" },
     { name = "structlog" },
 ]
 

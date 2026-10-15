@@ -37,7 +37,7 @@ from newsagent.common.ratelimit import TokenBucket
 from newsagent.common.settings import get_settings
 from newsagent.contracts.config import TopicConfig
 from newsagent.plugins.polite import PoliteFetcher
-from newsagent.plugins.provider import ProviderError, ProviderItem
+from newsagent.plugins.provider import Disallowed, ProviderError, ProviderItem
 from redis.asyncio import Redis
 
 log = structlog.get_logger(__name__)
@@ -55,7 +55,7 @@ MAX_FORMS = 10
 MAX_WATCHLIST = 50
 MAX_ITEMS = 300
 RATE_PER_MIN = 540  # 9 req/s, under the SEC limit of 10
-BURST = 5
+BURST = 1  # no bursts: strictly <= 9 req/s
 
 
 def _now() -> datetime:
@@ -252,13 +252,25 @@ class EdgarProvider:
             if len(ciks) > MAX_WATCHLIST:
                 raise ProviderError(f"edgar: at most {MAX_WATCHLIST} companies per source")
             items: list[ProviderItem] = []
+            failures: list[ProviderError] = []
             for cik in sorted(ciks):
-                resp = await self._get(polite, SUBMISSIONS_URL.format(cik=cik))
                 try:
-                    data = resp.json()
-                except ValueError as e:
-                    raise ProviderError("edgar: submissions endpoint returned non-JSON") from e
-                items.extend(parse_submissions(data, wanted, cutoff))
+                    resp = await self._get(polite, SUBMISSIONS_URL.format(cik=cik))
+                    try:
+                        data = resp.json()
+                    except ValueError as e:
+                        raise ProviderError("edgar: submissions endpoint returned non-JSON") from e
+                    items.extend(parse_submissions(data, wanted, cutoff))
+                except ProviderError as e:  # incl. Disallowed: skip just that company
+                    log.warning("edgar_cik_failed", cik=cik, error=str(e))
+                    failures.append(e)
+            if failures and len(failures) == len(ciks):
+                exc_type = (
+                    Disallowed
+                    if all(isinstance(f, Disallowed) for f in failures)
+                    else ProviderError
+                )
+                raise exc_type(f"edgar: all {len(ciks)} companies failed: {failures[0]}")
         else:
             feed = params.get("feed_url", FIREHOSE_URL)
             if not isinstance(feed, str) or not feed.startswith("https://www.sec.gov/Archives/"):

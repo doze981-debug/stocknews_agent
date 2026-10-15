@@ -51,6 +51,8 @@ def client(calls: list[httpx.Request], robots: str | None = None) -> httpx.Async
             return httpx.Response(200, content=(FIX / "submissions_aapl.json").read_bytes())
         if path == "/submissions/CIK0000789019.json":
             return httpx.Response(200, content=(FIX / "submissions_msft.json").read_bytes())
+        if path == "/submissions/CIK0000999999.json":
+            return httpx.Response(404)
         if path.startswith("/submissions/CIK"):  # any other company: nothing filed recently
             empty = {
                 "cik": "1318605",
@@ -95,6 +97,10 @@ async def test_edgar_robots_disallow_is_honoured():
     with pytest.raises(Disallowed):
         await provider().fetch(topic(), {"ciks": [320193]}, client(calls, robots))
     assert data_calls(calls) == []
+    # robots.txt is fetched per host (data.sec.gov here)
+    assert [str(c.url) for c in calls if c.url.path == "/robots.txt"] == [
+        "https://data.sec.gov/robots.txt"
+    ]
     # the old cgi-bin Atom endpoint is disallowed by the (realistic) fixture robots as well
     redis = FakeAsyncRedis(decode_responses=True)
     robots = "User-agent: *\nDisallow: /Archives/edgar/\n"
@@ -182,3 +188,40 @@ async def test_edgar_rejects_bad_params():
     ):
         with pytest.raises(ProviderError):
             await provider().fetch(topic(), bad, client([]))
+
+
+async def test_edgar_robots_fetched_per_host():
+    calls: list[httpx.Request] = []
+    await provider().fetch(topic(), {"tickers": ["AAPL"]}, client(calls))
+    robots = sorted(str(c.url) for c in calls if c.url.path == "/robots.txt")
+    assert robots == ["https://data.sec.gov/robots.txt", "https://www.sec.gov/robots.txt"]
+
+
+async def test_edgar_uses_strict_shared_bucket(monkeypatch):
+    from newsagent.common.ratelimit import TokenBucket
+
+    acquired = []
+    real = TokenBucket.acquire
+
+    async def spy(self, *a, **kw):
+        acquired.append((self._key, self._burst, self._rate))
+        return await real(self, *a, **kw)
+
+    monkeypatch.setattr(TokenBucket, "acquire", spy)
+    redis = FakeAsyncRedis(decode_responses=True)
+    calls: list[httpx.Request] = []
+    await provider(redis).fetch(topic(), {"tickers": ["AAPL", "MSFT"]}, client(calls))
+    edgar = [a for a in acquired if a[0] == "ratelimit:edgar"]
+    assert len(edgar) == len(data_calls(calls)) == 3  # tickers + two submissions
+    assert all(burst == 1 and rate / 60 <= 10 for _, burst, rate in edgar)
+    assert await redis.exists("ratelimit:edgar")
+
+
+async def test_edgar_watchlist_skips_failing_cik():
+    items = await provider().fetch(topic(), {"ciks": [999999, 320193]}, client([]))
+    assert {i.payload["cik"] for i in items} == {320193}
+
+
+async def test_edgar_watchlist_raises_when_every_cik_fails():
+    with pytest.raises(ProviderError, match="all 1 companies failed"):
+        await provider().fetch(topic(), {"ciks": [999999]}, client([]))

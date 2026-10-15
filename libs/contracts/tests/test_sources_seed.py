@@ -61,4 +61,4 @@ def test_seed_rss_entries_have_feed_url(seed):
             feeds = s.config.get("feeds")
             assert feeds and all(u.startswith("http") for u in feeds), s.id
         else:
-            assert s.config.get("url", "").startswith("http"), s.id
+            assert (s.config.get("url") or s.config.get("feed_url", "")).startswith("http"), s.id

@@ -736,13 +736,13 @@
   access: api
   provider: edgar
   config:
-    url: https://www.sec.gov/Archives/edgar/xbrlrss.all.xml
+    feed_url: https://www.sec.gov/Archives/edgar/xbrlrss.all.xml
     forms:
     - 8-K
     - 10-Q
     - 10-K
     max_age_h: 72
-    note: Without ciks/tickers the XBRL RSS firehose above is read (robots.txt allows /Archives/edgar/xbrlrss.all.xml);
+    note: Without ciks/tickers the XBRL RSS firehose at feed_url is read (robots.txt allows /Archives/edgar/xbrlrss.all.xml);
       with ciks/tickers each CIK is read from data.sec.gov/submissions. The /cgi-bin Atom feed is
       robots-disallowed and not used. Sends SEC_USER_AGENT. Kept disabled until confirmed from the
       deployment host (the feed fetched once via WebFetch on 2026-10-15, size/format at scale unconfirmed).
