@@ -45,14 +45,17 @@ MAX_ERROR_CHARS = 500
 UNKNOWN_SOURCE = "unknown"  # metric label for source ids absent from the catalog
 
 _URL_QUERY_RE = re.compile(r"\?[^\s'\")>]*")  # query strings may carry API keys
+_URL_USERINFO_RE = re.compile(r"(?<=//)[^\s/@'\")>]+@")  # user:pass@host
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]+")
 
 log = structlog.get_logger(__name__)
 
 
 def _health_reason(new_status: str, error: str | None) -> str:
-    """Operator-facing reason: the (already truncated) fetch error without URL query strings."""
+    """Operator-facing reason: the (already truncated) fetch error with URL credentials/queries masked and control characters collapsed."""
     if error:
-        return _URL_QUERY_RE.sub("?…", error)[:MAX_ERROR_CHARS]
+        masked = _URL_USERINFO_RE.sub("***@", _URL_QUERY_RE.sub("?…", error))
+        return _CONTROL_RE.sub(" ", masked)[:MAX_ERROR_CHARS]
     if new_status == "active":
         return "recovered: fetch returned items"
     return "no new items for over 24h"

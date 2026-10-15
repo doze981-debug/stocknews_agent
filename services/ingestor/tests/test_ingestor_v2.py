@@ -461,3 +461,17 @@ async def test_publish_failure_is_best_effort(engine, conn, fredis, http):
     good = FakeProvider([item("https://example.com/z", "Z")])
     await make(fredis, http, good, _config("t1"), bus=bus, engine=engine).handle_job(v2(["t1"]))
     assert [r.title for r in bus.on(RAW)] == ["Z"]  # article flow untouched
+
+
+def test_health_reason_hygiene():
+    from newsagent.ingestor.service import MAX_ERROR_CHARS, _health_reason
+
+    r = _health_reason(
+        "degraded",
+        "ProviderError('GET https://bob:hunter2@x.test/rss?apikey=SECRET\\nfailed\r\nagain')",
+    )
+    assert "hunter2" not in r and "bob" not in r and "SECRET" not in r
+    assert "\n" not in r and "\r" not in r and "x.test/rss" in r
+    assert len(_health_reason("degraded", "x" * 5000)) == MAX_ERROR_CHARS
+    r2 = _health_reason("degraded", "line1\nline2\x00\ttab")
+    assert r2 == "line1 line2 tab"

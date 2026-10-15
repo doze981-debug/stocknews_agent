@@ -8,6 +8,7 @@ from newsagent.common.registry import channel_name
 from newsagent.contracts.config import TenantConfig, TopicConfig, TopicsConfig
 from newsagent.contracts.events import AlertCandidate, SourceHealthEvent
 from newsagent.sink_alert.service import AlertSink, OpsSink
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -270,3 +271,18 @@ async def test_ops_send_failure_releases_dedup(engine, redis, conn):
     n.fail_on = None
     await s.handle(ops_event())
     assert len(n.sent) == 1
+
+
+async def test_ops_registry_lag_retries_but_no_admin_acks(engine, redis, conn):
+    s, n, admin = await ops_setup(engine, redis, conn)
+    lagging = OpsSink(engine, redis, n, lambda kind: {})  # snapshot has no names yet
+    with pytest.raises(RuntimeError):
+        await lagging.handle(ops_event())
+    assert not await redis.exists("ops:s1:degraded") and not n.sent
+    await s.handle(ops_event())  # redelivery after the snapshot caught up
+    assert len(n.sent) == 1
+    # no admin channel rows at all: warn and ack (no raise), key released
+    await conn.execute(text("delete from user_channels where user_id = :u"), {"u": admin.id})
+    await conn.commit()
+    await s.handle(ops_event(sid="s2"))
+    assert len(n.sent) == 1 and not await redis.exists("ops:s2:degraded")

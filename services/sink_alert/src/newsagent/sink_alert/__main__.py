@@ -84,6 +84,7 @@ async def main() -> None:
             stop.set()
             for t in tasks:
                 t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         await health.cleanup()
         await registry.stop()

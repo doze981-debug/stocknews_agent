@@ -129,7 +129,13 @@ class AlertSink:
 
 
 class OpsSink:
-    """Delivers source health events (`news.ops`) to the verified channels of admin users."""
+    """Delivers source health events (`news.ops`) to the verified channels of admin users.
+
+    Accepted tradeoffs (at-most-once-ish, by design): a hard kill between the dedup SET NX and
+    the send loses that notification for the 6 h dedup window; a partial channel failure counts
+    as success (only a total failure is retried); and a crash between the DB commit and the
+    publish in the ingestor loses the event.
+    """
 
     def __init__(
         self,
@@ -143,7 +149,8 @@ class OpsSink:
         self._notifier = notifier
         self._addresses = addresses  # kind -> live channel name -> address book
 
-    async def _admin_channels(self) -> list[str]:
+    async def _admin_channels(self) -> tuple[int, list[str]]:
+        """(admin channel rows in the DB, those already resolvable by the registry)."""
         async with self._engine.connect() as conn:
             rows = await topics_repo.list_admin_channels(conn)
         out: list[str] = []
@@ -155,7 +162,7 @@ class OpsSink:
                 known = False
             if known:  # the registry snapshot is what the notifier resolves names from
                 out.append(f"{kind}:{name}")
-        return out
+        return len(rows), out
 
     async def handle(self, payload: dict[str, Any]) -> None:
         ev = SourceHealthEvent.model_validate(payload)
@@ -165,7 +172,10 @@ class OpsSink:
             log.info("ops_notification_deduped", source_id=ev.source_id, status=ev.new_status)
             return
         try:
-            channels = await self._admin_channels()
+            n_rows, channels = await self._admin_channels()
+            if n_rows and not channels:
+                # Admin channels exist but the registry snapshot has not caught up yet.
+                raise RuntimeError("admin channels not yet in the registry snapshot")
             if not channels:
                 # Nobody to tell: do not hold the dedup window for a later-added admin.
                 await self._redis.delete(key)
