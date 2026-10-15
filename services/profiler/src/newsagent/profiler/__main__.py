@@ -13,7 +13,7 @@ from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
 from newsagent.contracts.streams import PROFILE_REQUESTS
-from newsagent.plugins.registry import load_providers
+from newsagent.plugins.registry import build_providers
 from newsagent.profiler.llm import make_llm_call
 from newsagent.profiler.service import Profiler
 from redis.asyncio import Redis
@@ -48,7 +48,7 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     http = make_http_client(settings)
-    providers = {name: cls() for name, cls in load_providers().items()}
+    providers = build_providers(redis)  # same wiring as the ingestor (needs_redis)
     llm_call = make_llm_call(
         settings.llm_model,
         settings.llm_fallback_model,

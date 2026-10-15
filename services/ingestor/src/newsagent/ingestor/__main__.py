@@ -13,20 +13,11 @@ from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
 from newsagent.contracts.streams import JOBS
 from newsagent.ingestor.service import Ingestor
-from newsagent.plugins.registry import load_providers
+from newsagent.plugins.registry import build_providers
 from redis.asyncio import Redis
 from sqlalchemy import text
 
 GROUP = "ingestor"
-
-
-def build_provider(cls, redis: Redis):
-    """Instantiate a provider; those that crawl politely (sitemap, scrape) set the explicit
-    ``needs_redis = True`` ClassVar and get the process-wide Redis for robots.txt caching and
-    the per-domain rate limit (PoliteFetcher). The HTTP client is still passed per fetch."""
-    if getattr(cls, "needs_redis", False):
-        return cls(redis=redis)
-    return cls()
 
 
 async def main() -> None:
@@ -36,9 +27,7 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     registry = registry_from_settings(engine, redis, settings)
-    # One instance per provider for the whole process: per-instance rate gates (e.g. the
-    # scholar provider's arXiv gate) only work if the instance is reused across jobs.
-    providers = {name: build_provider(cls, redis) for name, cls in load_providers().items()}
+    providers = build_providers(redis)
     http = make_http_client(settings)
     catalog_http = make_http_client(settings, allow_internal=True)
     ingestor = Ingestor(
