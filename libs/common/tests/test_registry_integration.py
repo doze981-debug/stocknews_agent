@@ -3,7 +3,12 @@ from datetime import UTC, datetime
 
 import pytest
 from newsagent.common.db import topics_repo as tr
-from newsagent.common.registry import TopicRegistry, channel_name, publish_topic_event
+from newsagent.common.registry import (
+    TopicRegistry,
+    channel_name,
+    channels_changed_event,
+    publish_topic_event,
+)
 from newsagent.contracts.bus import RedisStreamsBus
 from newsagent.contracts.config import DEFAULT_PROVIDER_LIMITS
 from newsagent.contracts.events import TopicEvent
@@ -394,3 +399,23 @@ async def test_listener_treats_read_timeout_as_idle(engine, redis, conn):
             await task
     assert calls >= 3  # retried immediately, no 1 s error back-off
     assert not [e for e in logs if e["event"] == "registry_listener_error"], logs
+
+
+async def test_channels_changed_event_drops_deleted_channel(engine, redis, conn):
+    user = await tr.create_user(conn, "a@x.io")
+    await seed_topic(conn, user.id)
+    await tr.add_channel(conn, user.id, "email", "a@x.io", verified=True)
+    await conn.commit()
+    reg = make_registry(engine, redis)  # periodic reload far away (300 s)
+    await reg.start()
+    try:
+        book = reg.addresses("email")
+        name = channel_name(user.id, "email", "a@x.io")
+        assert book[name] == "a@x.io"
+        assert await tr.delete_channel(conn, user.id, "email", "a@x.io")
+        await conn.commit()
+        await publish_topic_event(RedisStreamsBus(redis), channels_changed_event(user.id, T))
+        assert await wait_for(lambda: name not in book)  # one event, no reload needed
+        assert reg.current().tenant(str(user.id)).alert_channels == []
+    finally:
+        await reg.stop()

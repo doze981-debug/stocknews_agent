@@ -25,7 +25,7 @@ from newsagent.common.db.repository import ArticleView
 from newsagent.common.db.topics_repo import TopicRow, UserRow
 from newsagent.common.metrics import FEEDBACK_TOTAL, PROFILES_CREATED
 from newsagent.common.profile_validation import validate_profile
-from newsagent.common.registry import publish_topic_event
+from newsagent.common.registry import channels_changed_event, publish_topic_event
 from newsagent.common.settings import Settings
 from newsagent.contracts import streams
 from newsagent.contracts.bus import EventBus
@@ -312,6 +312,14 @@ def build_v1_router(
                 topic_id=topic.id, owner_id=str(topic.owner_id), op=op, version=version, at=now
             ),
         )
+
+    async def publish_channels_changed(user_id: UUID) -> None:
+        """After the commit, best effort: registries refresh at once instead of within the
+        periodic reload, so a removed channel stops receiving reports immediately."""
+        try:
+            await publish_topic_event(bus, channels_changed_event(user_id, clock()))
+        except Exception:
+            log.exception("channels_changed_publish_failed")
 
     async def publish_profile_request(topic_id: str, reason: str, now: datetime) -> None:
         await bus.publish(
@@ -793,6 +801,7 @@ def build_v1_router(
                 conn, user.id, body.kind, body.address, verified=user.role == "admin"
             )
             rows = await tr.get_channels(conn, user.id)
+        await publish_channels_changed(user.id)
         out = next(r for r in rows if (r["kind"], r["address"]) == (body.kind, body.address))
         if not out["verified"]:
             out["verification"] = "pending_admin"  # an admin verifies (admin CLI add-channel)
@@ -805,6 +814,7 @@ def build_v1_router(
         async with engine.begin() as conn:
             if not await tr.delete_channel(conn, user.id, kind, address):
                 raise HTTPException(status_code=404, detail="channel not found")
+        await publish_channels_changed(user.id)
         return Response(status_code=204)
 
     router.include_router(authed)

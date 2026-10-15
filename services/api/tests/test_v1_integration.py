@@ -707,7 +707,7 @@ async def test_sources_admin_only_for_writes(http, db):
     assert (await http.get("/v1/sources/nope/health", headers=hu)).status_code == 404
 
 
-async def test_me_channels(http, db):
+async def test_me_channels(http, db, redis):
     u, hu = await mkuser(db, "u@x.io")
     _, ha = await mkuser(db, "root@x.io", role="admin")
     r = await http.post("/v1/me/channels", headers=hu, json={"kind": "email", "address": "u@x.io"})
@@ -729,6 +729,9 @@ async def test_me_channels(http, db):
     assert (await http.delete("/v1/me/channels", headers=hu, params=params)).status_code == 204
     assert (await http.delete("/v1/me/channels", headers=hu, params=params)).status_code == 404
     assert (await http.get("/v1/me/channels", headers=hu)).json() == []
+    # every successful change tells the registries to refresh (not the 404)
+    evs = [e for e in await entries(redis, streams.TOPICS) if e["owner_id"] == str(u.id)]
+    assert [(e["op"], e["topic_id"]) for e in evs] == [("channels_changed", None)] * 3
 
 
 # --------------------------------------------------------------------------- auth / startup

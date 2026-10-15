@@ -9,11 +9,13 @@ import asyncio
 import sys
 from collections.abc import Awaitable, Callable
 
+from newsagent.admin.import_yaml import _publish as publish_events
 from newsagent.admin.import_yaml import import_yaml
 from newsagent.common import auth
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.db.engine import create_engine
-from newsagent.common.settings import get_settings
+from newsagent.common.registry import channels_changed_event
+from newsagent.common.settings import get_settings, utcnow
 from newsagent.contracts.topics import load_sources_seed
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -57,6 +59,9 @@ async def cmd_add_channel(engine: AsyncEngine, args: argparse.Namespace) -> int:
         if user is None:
             return _err(f"no such user: {args.email}")
         await tr.add_channel(conn, user.id, args.kind, args.address, verified=True)
+    # After the commit: the services' registries refresh at once, so the verified channel
+    # resolves without waiting for the periodic reload (best effort).
+    await publish_events(get_settings(), [channels_changed_event(user.id, utcnow())])
     print(f"channel {args.kind}:{args.address} set for {args.email}", file=sys.stderr)
     return 0
 

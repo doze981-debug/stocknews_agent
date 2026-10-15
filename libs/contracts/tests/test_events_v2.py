@@ -77,6 +77,10 @@ def test_new_events():
     assert e.version == 1
     with pytest.raises(ValidationError):
         TopicEvent(topic_id="t", owner_id="u", op="bogus", version=None, at=NOW)
+    ch = TopicEvent(topic_id=None, owner_id="u", op="channels_changed", version=None, at=NOW)
+    assert TopicEvent.model_validate_json(ch.model_dump_json()) == ch
+    with pytest.raises(ValidationError):  # every other op still needs a topic
+        TopicEvent(topic_id=None, owner_id="u", op="updated", version=None, at=NOW)
     assert ProfileRequest(topic_id="t", reason="create", requested_at=NOW).attempt == 0
     assert ReportRequest(topic_id="t", scheduled_at=NOW).topic_id == "t"
 

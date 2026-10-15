@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -134,11 +134,19 @@ class DeadLetter(_Event):
 
 
 class TopicEvent(_Event):
-    topic_id: str
+    # `topic_id` is required for every op except `channels_changed`, which concerns a user's
+    # notification channels (owner_id) rather than one topic.
+    topic_id: str | None
     owner_id: str  # user UUID as string
-    op: Literal["created", "updated", "paused", "deleted", "profile_activated"]
+    op: Literal["created", "updated", "paused", "deleted", "profile_activated", "channels_changed"]
     version: int | None
     at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _topic_required(self) -> "TopicEvent":
+        if self.topic_id is None and self.op != "channels_changed":
+            raise ValueError(f"topic_id is required for op {self.op!r}")
+        return self
 
 
 class ProfileRequest(_Event):

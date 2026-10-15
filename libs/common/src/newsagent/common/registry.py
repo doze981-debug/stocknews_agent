@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -417,6 +418,13 @@ def _is_topic_event(fields: Mapping[Any, Any]) -> bool:
 
 def _s(v: Any) -> str:
     return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+
+
+def channels_changed_event(owner_id: Any, at: datetime) -> TopicEvent:
+    """A user's notification channels changed: every registry refreshes its address book."""
+    return TopicEvent(
+        topic_id=None, owner_id=str(owner_id), op="channels_changed", version=None, at=at
+    )
 
 
 async def publish_topic_event(bus: Any, ev: TopicEvent) -> None:

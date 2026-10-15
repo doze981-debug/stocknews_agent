@@ -3,6 +3,7 @@ from newsagent.admin.__main__ import main
 from newsagent.common import auth
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.settings import get_settings
+from newsagent.contracts.events import TopicEvent
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
@@ -11,9 +12,10 @@ KEY = "nsa_" + "k" * 30
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch, pg_url, tmp_path):
+def _env(monkeypatch, pg_url, redis_url, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", pg_url)
+    monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.delenv("ADMIN_API_KEY", raising=False)
     get_settings.cache_clear()
     yield
@@ -89,3 +91,15 @@ async def test_add_channel_idempotent(engine):
     async with engine.connect() as c:
         uid = (await c.execute(text("select id from users where email='c@x.io'"))).scalar_one()
         assert await tr.list_channels(c, uid) == [("telegram", "123")]
+
+
+async def test_add_channel_publishes_channels_changed(engine, redis):
+    await main(["create-user", "--email", "d@x.io"])
+    assert (
+        await main(["add-channel", "--email", "d@x.io", "--kind", "email", "--address", "d@x.io"])
+        == 0
+    )
+    async with engine.connect() as c:
+        uid = (await c.execute(text("select id from users where email='d@x.io'"))).scalar_one()
+    evs = [TopicEvent.model_validate_json(f["data"]) for _, f in await redis.xrange("news.topics")]
+    assert [(e.op, e.owner_id, e.topic_id) for e in evs] == [("channels_changed", str(uid), None)]
