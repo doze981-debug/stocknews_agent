@@ -82,3 +82,26 @@ async def test_eurlex_requires_feed():
 async def test_eurlex_http_error():
     with pytest.raises(ProviderError):
         await EurLexProvider().fetch(topic(), {"url": "https://a.example/x"}, client(status=404))
+
+
+def test_eurlex_partial_dates_dropped():
+    from newsagent.providers.eurlex import parse_feed
+
+    def item(n, date):
+        return (
+            f"<item><title>Act {n}</title><link>https://eur-lex.europa.eu/{n}</link>"
+            f"<pubDate>{date}</pubDate></item>"
+        )
+
+    feed = (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>OJ</title>'
+        + item(1, "2026")
+        + item(2, "2026-10")
+        + item(3, "10 Oct")
+        + item(4, "Fri, 09 Oct 2026 22:00:00 GMT")
+        + "</channel></rss>"
+    ).encode()
+    items = parse_feed(feed)
+    assert [(i.title, i.published_at) for i in items] == [
+        ("Act 4", datetime(2026, 10, 9, 22, 0, tzinfo=UTC))
+    ]

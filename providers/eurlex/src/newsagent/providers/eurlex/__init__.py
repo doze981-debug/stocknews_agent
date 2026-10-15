@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 
 import feedparser
 import httpx
-from dateutil import parser as dateparser
 from newsagent.contracts.config import TopicConfig
+from newsagent.plugins.dates import parse_date_strict
 from newsagent.plugins.http import get_with_retry
 from newsagent.plugins.provider import ProviderError, ProviderItem
 
@@ -29,17 +29,16 @@ def _http(url) -> bool:
 
 
 def _date(entry) -> datetime | None:
-    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
-    if parsed:  # feedparser normalises pubDate / dc:date to UTC
-        return datetime(*parsed[:6], tzinfo=UTC)
     raw = entry.get("published") or entry.get("updated")
-    if raw:
-        try:
-            dt = dateparser.parse(raw)
-        except (ValueError, OverflowError):
-            return None
-        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
-    return None
+    strict = parse_date_strict(raw) if isinstance(raw, str) else None
+    if strict is None:
+        # No date, or a partial one ('2026-10'): feedparser would complete it with day 1,
+        # the shared strict parser says unknown.
+        return None
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if parsed:  # feedparser normalises pubDate / dc:date (incl. named zones) to UTC
+        return datetime(*parsed[:6], tzinfo=UTC)
+    return strict
 
 
 def parse_feed(content: bytes) -> list[ProviderItem]:

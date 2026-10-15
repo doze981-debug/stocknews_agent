@@ -13,14 +13,14 @@ date_format?, max_items: 50}``. Selectors for link/title/date are evaluated insi
 """
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import ClassVar
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from dateutil import parser as dateparser
 from newsagent.common.netguard import USER_AGENT
 from newsagent.contracts.config import TopicConfig
+from newsagent.plugins.dates import parse_date_strict
 from newsagent.plugins.polite import PoliteFetcher
 from newsagent.plugins.provider import ProviderError, ProviderItem
 from redis.asyncio import Redis
@@ -29,8 +29,6 @@ from selectolax.lexbor import LexborHTMLParser
 DEFAULT_MAX_ITEMS = 50
 RATE_PER_MIN = 6  # PoliteFetcher default: list pages are polled hourly or slower
 MAX_ITEMS_LIMIT = 200
-_SENTINEL_A = datetime(1001, 1, 1)
-_SENTINEL_B = datetime(1002, 2, 2)
 _WS = re.compile(r"\s+")
 
 
@@ -42,24 +40,7 @@ def _http_url(raw: str | None) -> str | None:
 
 
 def parse_date(value: str | None, fmt: str | None) -> datetime | None:
-    if not value or not value.strip():
-        return None
-    text = value.strip()
-    try:
-        if fmt:
-            dt = datetime.strptime(text, fmt)
-            if "%y" not in fmt and "%Y" not in fmt:
-                return None  # strptime would silently default to 1900
-        else:
-            # Two distinct defaults: a field that differs from both was absent from the text.
-            a = dateparser.parse(text, default=_SENTINEL_A)
-            b = dateparser.parse(text, default=_SENTINEL_B)
-            if a.year != b.year or a.month != b.month or a.day != b.day:
-                return None  # partial date ("10 Oct"): never inherit today's year/month/day
-            dt = a
-    except (ValueError, OverflowError):
-        return None
-    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    return parse_date_strict(value, fmt)  # partial dates ("10 Oct") -> None
 
 
 def _selector(params: dict, key: str, *, required: bool) -> str | None:

@@ -244,3 +244,17 @@ async def test_sitemap_index_all_children_fail(redis):
     http = client(_index_routes({1, 2, 3}))
     with pytest.raises(ProviderError, match="all 3 child"):
         await provider(redis).fetch(topic(), {"url": "https://www.example.org/index.xml"}, http)
+
+
+async def test_sitemap_partial_lastmod_is_not_dated_today(redis):
+    body = (
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        b"<url><loc>https://a.example.org/x/year</loc><lastmod>2024</lastmod></url>"
+        b"<url><loc>https://a.example.org/x/month</loc><lastmod>2024-10</lastmod></url>"
+        b"<url><loc>https://a.example.org/x/noyear</loc><lastmod>10 Oct</lastmod></url>"
+        b"<url><loc>https://a.example.org/x/full</loc><lastmod>2024-10-10</lastmod></url>"
+        b"</urlset>"
+    )
+    http = client({"https://a.example.org/s.xml": body})
+    items = await provider(redis).fetch(topic(), {"url": "https://a.example.org/s.xml"}, http)
+    assert [i.url for i in items] == ["https://a.example.org/x/full"]

@@ -1903,6 +1903,7 @@ dependencies = [
     { name = "newsagent-common" },
     { name = "newsagent-contracts" },
     { name = "protego" },
+    { name = "python-dateutil" },
     { name = "redis" },
     { name = "tenacity" },
 ]
@@ -1913,6 +1914,7 @@ requires-dist = [
     { name = "newsagent-common", editable = "libs/common" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "protego" },
+    { name = "python-dateutil" },
     { name = "redis", specifier = ">=5" },
     { name = "tenacity" },
 ]

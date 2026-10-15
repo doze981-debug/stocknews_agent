@@ -25,11 +25,11 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import structlog
-from dateutil import parser as dateparser
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeET
 from newsagent.common.netguard import USER_AGENT
 from newsagent.contracts.config import TopicConfig
+from newsagent.plugins.dates import parse_date_strict
 from newsagent.plugins.polite import PoliteFetcher
 from newsagent.plugins.provider import Disallowed, ProviderError, ProviderItem
 from redis.asyncio import Redis
@@ -53,18 +53,9 @@ def _now() -> datetime:
 
 
 def parse_date(value: str | None) -> datetime | None:
-    """ISO-8601 (or anything dateutil reads) -> UTC-aware datetime; naive means UTC."""
-    if not value or not value.strip():
-        return None
-    text = value.strip()
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        try:
-            dt = dateparser.parse(text)
-        except (ValueError, OverflowError):
-            return None
-    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    """`lastmod` / `publication_date` -> UTC-aware datetime; partial W3C dates ('2026',
+    '2026-10') are unknown (None) rather than dated today (shared strict parser)."""
+    return parse_date_strict(value)
 
 
 def inflate(data: bytes, limit: int = MAX_DECOMPRESSED) -> bytes:
