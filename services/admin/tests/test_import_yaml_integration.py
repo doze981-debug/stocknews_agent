@@ -1,7 +1,10 @@
 import pytest
+from newsagent.admin import import_yaml as iy
 from newsagent.admin.__main__ import main
+from newsagent.common import netguard
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.settings import get_settings, utcnow
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -42,6 +45,14 @@ def _env(monkeypatch, pg_url, redis_url):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_dns(monkeypatch):
+    async def fake(host, port, allow, internal=frozenset()):
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(netguard, "resolve_public", fake)
 
 
 @pytest.fixture(autouse=True)
@@ -132,3 +143,116 @@ async def test_import_errors(engine, owner, yml, tmp_path, capsys):
     assert "belongs to another user" in capsys.readouterr().err
     async with engine.connect() as c:
         assert await tr.get_topic(c, "solar-power", owner_id=owner.id) is not None
+
+
+async def _counts(engine):
+    async with engine.connect() as c:
+        out = []
+        for t in ("sources", "topic_sources", "user_channels", "topic_profiles", "topics"):
+            out.append((await c.execute(text(f"select count(*) from {t}"))).scalar_one())
+        return tuple(out)
+
+
+async def test_second_run_leaves_counts_unchanged(engine, owner, yml):
+    assert await main(["import-yaml", yml, "--owner", "o@x.io"]) == 0
+    first = await _counts(engine)
+    assert first[0] >= 2 and first[1] >= 2 and first[2] == 2
+    assert await main(["import-yaml", yml, "--owner", "o@x.io"]) == 0
+    assert await _counts(engine) == first
+
+
+def _one_topic(tenant_block: str, extra: str = "") -> str:
+    return (
+        "tenants:\n" + tenant_block + "topics:\n  - id: t1\n    tenant: me\n"
+        "    description: Some topic about batteries\n    queries: [batteries]\n" + extra
+    )
+
+
+async def test_no_digest_with_alerts(engine, owner, tmp_path):
+    f = tmp_path / "t.yaml"
+    f.write_text(_one_topic("  - id: me\n    alert_channels: [telegram:me]\n"))
+    assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
+    async with engine.connect() as c:
+        t = await tr.get_topic(c, "t1", owner_id=owner.id)
+    assert t.report_every == "1d" and t.alerts_enabled
+
+
+async def test_sub_15m_cron_falls_back_to_daily(engine, owner, tmp_path, capsys):
+    f = tmp_path / "t.yaml"
+    f.write_text(
+        _one_topic("  - id: me\n    digest: {cron: '*/5 * * * *', tz: UTC, channels: [email:me]}\n")
+    )
+    assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
+    async with engine.connect() as c:
+        t = await tr.get_topic(c, "t1", owner_id=owner.id)
+    assert (t.report_every, t.report_tz) == ("1d", "UTC")
+    assert "more often than 15m" in capsys.readouterr().err
+
+
+async def test_padding_is_deterministic():
+    import pathlib
+    import tempfile
+
+    from newsagent.contracts.config import load_topics
+
+    with tempfile.TemporaryDirectory() as d:
+        f = pathlib.Path(d) / "t.yaml"
+        f.write_text(_one_topic("  - id: me\n"))
+        t = load_topics(f).topics[0]
+    a, b = iy.map_profile(t, []), iy.map_profile(t, [])
+    assert a == b
+    assert len(a.queries["en"]) == 3 and len(a.keywords_must_any) >= 5
+
+
+async def test_blocked_feed_warns_but_imports(engine, owner, tmp_path, capsys):
+    f = tmp_path / "t.yaml"
+    f.write_text(
+        _one_topic(
+            "  - id: me\n",
+            "    providers: {rss: {feeds: ['http://127.0.0.1/feed', 'http://169.254.169.254/x',"
+            " 'https://ok.example/feed']}}\n",
+        )
+    )
+    assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
+    err = capsys.readouterr().err
+    assert err.count("would be blocked by netguard") == 2
+    assert "2 warnings" in err
+    assert (await _counts(engine))[0] == 3
+
+
+async def test_tenant_filter_and_multi_tenant_warning(engine, owner, yml, capsys):
+    assert await main(["import-yaml", yml, "--owner", "o@x.io"]) == 0
+    assert "use --tenant" in capsys.readouterr().err
+    assert await main(["import-yaml", yml, "--owner", "o@x.io", "--tenant", "quiet"]) == 0
+    assert "use --tenant" not in capsys.readouterr().err
+    assert await main(["import-yaml", yml, "--owner", "o@x.io", "--tenant", "nope"]) == 1
+
+
+async def test_tenant_filter_imports_only_that_tenant(engine, owner, yml):
+    assert await main(["import-yaml", yml, "--owner", "o@x.io", "--tenant", "me"]) == 0
+    async with engine.connect() as c:
+        ids = [t.id for t in await tr.list_topics(c, owner_id=owner.id)]
+    assert ids == ["fed-rates"]
+
+
+async def test_channel_failure_exits_1_but_publishes(engine, owner, yml, redis, monkeypatch):
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(iy, "_import_channels", boom)
+    assert await main(["import-yaml", yml, "--owner", "o@x.io"]) == 1
+    assert len(await redis.xrange("news.topics")) == 2
+    async with engine.connect() as c:
+        assert len(await tr.list_topics(c, owner_id=owner.id)) == 2
+
+
+async def test_truncation_warnings(engine, owner, tmp_path, capsys):
+    f = tmp_path / "t.yaml"
+    kws = ", ".join(f"kword{i}" for i in range(25))
+    ents = ", ".join(f"T{i}" for i in range(12))
+    f.write_text(
+        _one_topic("  - id: me\n", f"    keywords_must_any: [{kws}]\n    entities: [{ents}]\n")
+    )
+    assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
+    err = capsys.readouterr().err
+    assert "keywords truncated" in err and "entities truncated" in err

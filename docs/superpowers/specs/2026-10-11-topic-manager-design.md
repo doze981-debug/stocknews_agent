@@ -362,6 +362,7 @@ Il sistema scarica URL scelti dall'utente (`proposed_feeds`, profili manuali, fo
 - Redirect seguiti manualmente (max 5) con verifica a ogni salto.
 - Limiti: risposta max 5 MB (2 MB nel profiler), timeout totale 15 s.
 - In `ENV=dev` una allowlist esplicita (`NETGUARD_ALLOW_HOSTS`) consente host locali per test/e2e.
+- Eccezione per i servizi interni del compose (es. rsshub): `NETGUARD_INTERNAL_SERVICES` (coppie esatte `host:porta`, default `rsshub:1200`, valida in ogni ambiente) consente quel solo host:porta anche se privato/non 80-443; altre porte o host restano bloccati, i redirect sono rivalidati a ogni salto e i limiti di dimensione/tempo restano.
 
 ### 8.3 Segreti
 

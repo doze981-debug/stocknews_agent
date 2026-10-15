@@ -91,7 +91,7 @@ async def cmd_seed_sources(engine: AsyncEngine, args: argparse.Namespace) -> int
 
 
 async def cmd_import_yaml(engine: AsyncEngine, args: argparse.Namespace) -> int:
-    return await import_yaml(engine, get_settings(), args.path, args.owner)
+    return await import_yaml(engine, get_settings(), args.path, args.owner, args.tenant)
 
 
 # Subcommand -> coroutine.
@@ -123,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("import-yaml", help="import a phase-1 topics.yaml (idempotent)")
     p.add_argument("path")
     p.add_argument("--owner", required=True, help="email of the user who will own the topics")
+    p.add_argument("--tenant", default=None, help="import only this tenant's topics")
     return parser
 
 

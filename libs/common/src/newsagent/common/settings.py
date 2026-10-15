@@ -1,13 +1,19 @@
 """Service settings read from environment variables (and an optional .env file)."""
 
+import ipaddress
+import re
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_FEEDBACK_SECRET_LEN = 32
+_INTERNAL_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$"
+)
 
 
 def utcnow() -> datetime:
@@ -43,6 +49,9 @@ class Settings(BaseSettings):
     # (JSON list, e.g. NETGUARD_ALLOW_HOSTS='["mailpit"]'; ignored unless ENV=dev).
     http_max_bytes: int = 5_000_000
     netguard_allow_hosts: list[str] = []
+    # Internal compose services (exact host:port pairs, JSON list) that may use private IPs and
+    # non-80/443 ports, in ALL environments; everything else about those hosts stays blocked.
+    netguard_internal_services: list[str] = ["rsshub:1200"]
     health_port: int = 8080
     # Topic manager
     admin_api_key: str = ""  # bootstraps the admin user when no user exists
@@ -54,6 +63,32 @@ class Settings(BaseSettings):
     # enrichments settle before the cut-off (spec 6.4).
     report_lag_minutes: int = 15
     llm_est_cost_per_call_usd: float = 0.002
+
+    @field_validator("netguard_internal_services")
+    @classmethod
+    def _internal_services(cls, values: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in values:
+            entry = raw.strip().lower()
+            host, sep, port = entry.rpartition(":")
+            if not sep or not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise ValueError(f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: expected host:port")
+            if not _INTERNAL_HOST_RE.fullmatch(host):
+                raise ValueError(f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: invalid host")
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                pass
+            else:
+                raise ValueError(
+                    f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: IP literal not allowed"
+                )
+            if re.fullmatch(r"[0-9.]+", host):
+                raise ValueError(
+                    f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: IP literal not allowed"
+                )
+            out.append(f"{host}:{int(port)}")
+        return out
 
     def validate_prod(self) -> list[str]:
         """Configuration problems that must stop the API from starting when ENV=prod."""

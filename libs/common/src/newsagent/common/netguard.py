@@ -17,6 +17,12 @@ Layers:
 ``NETGUARD_ALLOW_HOSTS`` lets named hosts bypass the IP and port checks, but only with
 ``ENV=dev``; in prod it is ignored with a warning.
 
+``NETGUARD_INTERNAL_SERVICES`` (exact ``host:port`` pairs, default ``rsshub:1200``) is honoured
+in every environment: a request whose lowercased host and effective port match an entry exactly
+may resolve to private IPs and use that port. Anything else about that host (other ports,
+the same port on another host) stays blocked; redirects are re-checked per hop; size,
+deadline and decompression caps still apply.
+
 Proxies: ``GuardedTransport`` never uses ``HTTP(S)_PROXY``/``ALL_PROXY`` (the client
 is built with ``trust_env=False`` and a single transport). The production VPS has no
 egress proxy; routing through one would bypass the IP checks anyway, since the proxy
@@ -43,7 +49,7 @@ import structlog
 # Private helpers of httpx, used to mirror AsyncHTTPTransport.handle_async_request
 # exactly (exception mapping and response stream wrapping). Pinned via uv.lock.
 from httpx._transports.default import AsyncResponseStream, map_httpcore_exceptions
-from newsagent.common.metrics import NETGUARD_BLOCKED
+from newsagent.common.metrics import NETGUARD_BLOCKED, NETGUARD_INTERNAL
 from newsagent.common.settings import Settings
 
 log = structlog.get_logger(__name__)
@@ -81,6 +87,13 @@ def _block(reason: str, message: str, cls: type[UnsafeURLError] = UnsafeURLError
     NETGUARD_BLOCKED.labels(reason=reason).inc()
     log.warning("netguard_blocked", reason=reason, detail=message)
     return cls(message, reason=reason)
+
+
+def is_internal_service(
+    host: str, port: int, internal: typing.AbstractSet[str] = frozenset()
+) -> bool:
+    """True when ``host:port`` exactly matches a configured internal service."""
+    return f"{host.lower()}:{port}" in internal
 
 
 def is_public_ip(ip: IPAddress) -> bool:
@@ -135,13 +148,18 @@ def _redact(url: httpx.URL) -> str:
     return f"{url.scheme}://{url.host}{port}"
 
 
-async def resolve_public(host: str, port: int, allow_hosts: set[str]) -> list[str]:
+async def resolve_public(
+    host: str,
+    port: int,
+    allow_hosts: typing.AbstractSet[str],
+    internal: typing.AbstractSet[str] = frozenset(),
+) -> list[str]:
     """Resolve ``host`` and return its addresses, refusing if any one is not public.
 
     Hosts in ``allow_hosts`` (already filtered by ``effective_allow_hosts``) skip the
     IP check.
     """
-    allowed = host.lower() in allow_hosts
+    allowed = host.lower() in allow_hosts or is_internal_service(host, port, internal)
     literal = _parse_ip(host)
     if literal is not None:
         if not allowed and not is_public_ip(literal):
@@ -170,7 +188,11 @@ async def resolve_public(host: str, port: int, allow_hosts: set[str]) -> list[st
     return addrs
 
 
-def check_url(url: httpx.URL, allow_hosts: typing.AbstractSet[str]) -> None:
+def check_url(
+    url: httpx.URL,
+    allow_hosts: typing.AbstractSet[str],
+    internal: typing.AbstractSet[str] = frozenset(),
+) -> None:
     """Static checks that need no DNS: scheme, port, literal IP host."""
     scheme = url.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
@@ -178,8 +200,12 @@ def check_url(url: httpx.URL, allow_hosts: typing.AbstractSet[str]) -> None:
     host = url.host.lower()
     if not host:
         raise _block("invalid_url", "URL without host")
-    allowed = host in allow_hosts
     port = url.port or _DEFAULT_PORTS[scheme]
+    internal_hit = is_internal_service(host, port, internal)
+    if internal_hit:
+        NETGUARD_INTERNAL.labels(service=f"{host}:{port}").inc()
+        log.info("netguard_internal_service", service=f"{host}:{port}")
+    allowed = host in allow_hosts or internal_hit
     if port not in ALLOWED_PORTS and not allowed:
         raise _block("port", f"port {port} not allowed: {_redact(url)}")
     ip = _parse_ip(host)
@@ -194,8 +220,10 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
         self,
         allow_hosts: typing.AbstractSet[str],
         inner: httpcore.AsyncNetworkBackend | None = None,
+        internal: typing.AbstractSet[str] = frozenset(),
     ) -> None:
         self._allow = set(allow_hosts)
+        self._internal = frozenset(internal)
         self._inner = inner or httpcore.AnyIOBackend()
 
     async def connect_tcp(
@@ -208,7 +236,7 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         try:
             async with asyncio.timeout(timeout):
-                ips = await resolve_public(host, port, self._allow)
+                ips = await resolve_public(host, port, self._allow, self._internal)
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout(f"DNS resolution of {host} timed out") from exc
         last: Exception | None = None
@@ -246,8 +274,10 @@ class GuardedTransport(httpx.AsyncBaseTransport):
         allow_hosts: typing.AbstractSet[str],
         *,
         network_backend: httpcore.AsyncNetworkBackend | None = None,
+        internal: typing.AbstractSet[str] = frozenset(),
     ) -> None:
         self._allow = frozenset(allow_hosts)
+        self._internal = frozenset(internal)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(),
             max_connections=100,
@@ -255,11 +285,11 @@ class GuardedTransport(httpx.AsyncBaseTransport):
             keepalive_expiry=5.0,
             http1=True,
             http2=False,
-            network_backend=network_backend or GuardedBackend(self._allow),
+            network_backend=network_backend or GuardedBackend(self._allow, internal=self._internal),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        check_url(request.url, self._allow)
+        check_url(request.url, self._allow, self._internal)
         assert isinstance(request.stream, httpx.AsyncByteStream)
         req = httpcore.Request(
             method=request.method,
@@ -419,12 +449,14 @@ class GuardedClient(httpx.AsyncClient):
         max_bytes: int,
         total_timeout_s: float | None,
         max_redirects: int = MAX_REDIRECTS,
+        internal: typing.AbstractSet[str] = frozenset(),
         **kwargs: typing.Any,
     ) -> None:
         kwargs["follow_redirects"] = False
         kwargs["trust_env"] = False
         super().__init__(**kwargs)
         self._allow = frozenset(allow_hosts)
+        self._internal = frozenset(internal)
         self._max_bytes = max_bytes
         self._total_timeout_s = total_timeout_s
         self._guard_max_redirects = max_redirects
@@ -473,7 +505,7 @@ class GuardedClient(httpx.AsyncClient):
     ) -> httpx.Response:
         history: list[httpx.Response] = []
         while True:
-            check_url(request.url, self._allow)
+            check_url(request.url, self._allow, self._internal)
             request.headers["Accept-Encoding"] = "identity"
             response = await super().send(request, stream=True, auth=auth, follow_redirects=False)
             try:
@@ -525,6 +557,11 @@ def effective_allow_hosts(settings: Settings) -> set[str]:
     return hosts
 
 
+def effective_internal_services(settings: Settings) -> frozenset[str]:
+    """``NETGUARD_INTERNAL_SERVICES`` as a lowercase set of exact ``host:port`` pairs."""
+    return frozenset(e.strip().lower() for e in settings.netguard_internal_services if e.strip())
+
+
 def make_http_client(
     settings: Settings,
     *,
@@ -534,12 +571,16 @@ def make_http_client(
 ) -> httpx.AsyncClient:
     """The only sanctioned way for services to build an outbound HTTP client."""
     allow = effective_allow_hosts(settings)
+    internal = effective_internal_services(settings)
     timeout = settings.http_timeout_s if timeout_s is None else timeout_s
     return GuardedClient(
         allow_hosts=allow,
         max_bytes=settings.http_max_bytes if max_bytes is None else max_bytes,
         total_timeout_s=timeout,
-        transport=transport if transport is not None else GuardedTransport(allow),
+        internal=internal,
+        transport=transport
+        if transport is not None
+        else GuardedTransport(allow, internal=internal),
         timeout=timeout,
         headers={"User-Agent": USER_AGENT},
     )

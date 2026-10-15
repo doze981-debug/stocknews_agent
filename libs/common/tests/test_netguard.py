@@ -155,7 +155,7 @@ class _RecordingBackend(httpcore.AsyncNetworkBackend):
 
 
 async def test_backend_dials_validated_ip_in_order(monkeypatch):
-    async def fake_resolve(host, port, allow):
+    async def fake_resolve(host, port, allow, internal=frozenset()):
         assert host == "news.example"
         return ["93.184.216.34", "93.184.216.35"]
 
@@ -167,7 +167,7 @@ async def test_backend_dials_validated_ip_in_order(monkeypatch):
 
 
 async def test_backend_rejects_private_before_dial(monkeypatch):
-    async def fake_resolve(host, port, allow):
+    async def fake_resolve(host, port, allow, internal=frozenset()):
         raise UnsafeURLError("private", reason="private_ip")
 
     monkeypatch.setattr(netguard, "resolve_public", fake_resolve)
@@ -605,3 +605,120 @@ async def test_block_messages_do_not_leak_path():
         with pytest.raises(ResponseTooLarge) as ei:
             await c.get("https://api.example.com/botSECRET/sendMessage")
     assert "SECRET" not in str(ei.value)
+
+
+# --- internal services (NETGUARD_INTERNAL_SERVICES) -----------------------------
+
+
+def _prod(**kw) -> Settings:
+    return _settings(env="prod", **kw)
+
+
+async def _private_dns(monkeypatch, addr="172.18.0.5"):
+    import asyncio
+
+    monkeypatch.setattr(type(asyncio.get_running_loop()), "getaddrinfo", _fake_getaddrinfo([addr]))
+
+
+async def test_internal_service_default_and_allowed_in_prod(monkeypatch):
+    await _private_dns(monkeypatch)
+    s = _prod()
+    assert s.netguard_internal_services == ["rsshub:1200"]
+    internal = netguard.effective_internal_services(s)
+    assert await resolve_public("RssHub", 1200, set(), internal) == ["172.18.0.5"]
+    netguard.check_url(httpx.URL("http://rsshub:1200/feed"), set(), internal)
+    # through the real backend: dials the validated private IP
+    inner = _RecordingBackend()
+    backend = GuardedBackend(set(), inner=inner, internal=internal)
+    assert await backend.connect_tcp("rsshub", 1200) == "stream"
+    assert inner.calls == [("172.18.0.5", 1200)]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://rsshub:22/", "http://rsshub:80/", "http://other-private:1200/", "http://rsshub:8080/"],
+)
+async def test_internal_service_exact_match_only(monkeypatch, url):
+    await _private_dns(monkeypatch)
+    internal = netguard.effective_internal_services(_prod())
+    u = httpx.URL(url)
+    with pytest.raises(UnsafeURLError):
+        netguard.check_url(u, set(), internal)
+        await resolve_public(u.host, u.port or 80, set(), internal)
+
+
+async def test_internal_service_scheme_still_enforced():
+    internal = netguard.effective_internal_services(_prod())
+    with pytest.raises(UnsafeURLError) as ei:
+        netguard.check_url(httpx.URL("ftp://rsshub:1200/"), set(), internal)
+    assert ei.value.reason == "scheme"
+
+
+async def test_redirect_to_internal_service_allowed_and_to_other_port_blocked():
+    def handler(request):
+        if request.url.host == "example.com":
+            target = "/go-ok" if request.url.path == "/ok" else "/go-bad"
+            dest = "http://rsshub:1200/feed" if target == "/go-ok" else "http://rsshub:22/x"
+            return httpx.Response(302, headers={"Location": dest})
+        return httpx.Response(200, text="feed")
+
+    async with make_http_client(_prod(), transport=_mock(handler)) as client:
+        r = await client.get("https://example.com/ok")
+        assert r.text == "feed"
+        with pytest.raises(UnsafeURLError) as ei:
+            await client.get("https://example.com/bad")
+    assert ei.value.reason == "port"
+
+
+async def test_internal_service_not_applied_when_unlisted():
+    s = _prod(netguard_internal_services=[])
+    client = make_http_client(s, transport=_mock(lambda r: httpx.Response(200)))
+    async with client:
+        with pytest.raises(UnsafeURLError):
+            await client.get("http://rsshub:1200/feed")
+
+
+async def test_internal_service_keeps_size_cap():
+    s = _prod()
+    client = make_http_client(
+        s, transport=_mock(lambda r: httpx.Response(200, content=b"x" * 100)), max_bytes=10
+    )
+    async with client:
+        with pytest.raises(ResponseTooLarge):
+            await client.get("http://rsshub:1200/feed")
+
+
+async def test_internal_service_metric():
+    before = REGISTRY.get_sample_value(
+        "netguard_internal_service_total", {"service": "rsshub:1200"}
+    )
+    netguard.check_url(httpx.URL("http://rsshub:1200/"), set(), frozenset({"rsshub:1200"}))
+    after = REGISTRY.get_sample_value("netguard_internal_service_total", {"service": "rsshub:1200"})
+    assert after == (before or 0) + 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "rsshub",
+        "rsshub:0",
+        "rsshub:70000",
+        "rsshub:abc",
+        "*.local:1200",
+        "10.0.0.1:1200",
+        "[::1]:1200",
+        "127.1:80",
+        ":1200",
+        "a b:1200",
+    ],
+)
+def test_internal_services_validation_rejects(bad):
+    with pytest.raises(ValueError):
+        _settings(netguard_internal_services=[bad])
+
+
+def test_internal_services_validation_normalises(monkeypatch):
+    s = _settings(netguard_internal_services=[" RssHub:1200 ", "feeds.internal:8080"])
+    assert s.netguard_internal_services == ["rsshub:1200", "feeds.internal:8080"]
+    monkeypatch.setenv("NETGUARD_INTERNAL_SERVICES", '["x:1"]')
+    assert Settings(_env_file=None).netguard_internal_services == ["x:1"]
