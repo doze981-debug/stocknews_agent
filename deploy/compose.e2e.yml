@@ -36,7 +36,7 @@ services:
       - ../tests/e2e:/usr/share/nginx/html:ro
 
   mailpit:
-    image: axllent/mailpit
+    image: axllent/mailpit:v1.31.3
     ports:
       - "127.0.0.1:8025:8025"
 

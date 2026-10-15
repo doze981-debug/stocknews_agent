@@ -36,6 +36,10 @@ services:
   bootstrap:
     environment:
       ENV: prod
+    deploy:
+      resources:
+        limits:
+          memory: 128M
 
   rsshub:
     deploy:

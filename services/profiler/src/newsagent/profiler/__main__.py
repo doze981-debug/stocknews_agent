@@ -42,6 +42,7 @@ async def _retry_loop(profiler: Profiler, stop: asyncio.Event) -> None:
 
 async def main() -> None:
     settings = get_settings()
+    settings.require_no_llm_mock_in_prod()  # test/e2e switch, never in prod
     configure_logging("profiler")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)

@@ -95,11 +95,23 @@ class Settings(BaseSettings):
             out.append(f"{host}:{int(port)}")
         return out
 
+    def llm_mock_problems(self) -> list[str]:
+        """LLM_MOCK_RESPONSE is a test/e2e switch: with ENV=prod it would replace every LLM call
+        with a canned answer, so services that call the LLM refuse to start."""
+        if self.env == "prod" and self.llm_mock_response:
+            return ["LLM_MOCK_RESPONSE must be empty when ENV=prod"]
+        return []
+
+    def require_no_llm_mock_in_prod(self) -> None:
+        if problems := self.llm_mock_problems():
+            raise RuntimeError("; ".join(problems))
+
     def validate_prod(self) -> list[str]:
         """Configuration problems that must stop the API from starting when ENV=prod."""
         problems: list[str] = []
         if self.env != "prod":
             return problems
+        problems.extend(self.llm_mock_problems())
         if not self.feedback_secret:
             problems.append("FEEDBACK_SECRET must be set when ENV=prod")
         elif len(self.feedback_secret) < MIN_FEEDBACK_SECRET_LEN:

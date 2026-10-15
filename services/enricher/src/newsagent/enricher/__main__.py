@@ -45,6 +45,7 @@ async def _reenrich_loop(service: EnricherService, stop: asyncio.Event) -> None:
 
 async def main() -> None:
     settings = get_settings()
+    settings.require_no_llm_mock_in_prod()  # test/e2e switch, never in prod
     configure_logging("enricher")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)

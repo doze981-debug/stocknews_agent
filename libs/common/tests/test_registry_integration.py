@@ -349,3 +349,48 @@ def test_registry_from_settings(tmp_path):
     assert reg.current().provider_limits == DEFAULT_PROVIDER_LIMITS
     assert dict(reg.addresses("telegram")) == {"me": "1"}
     assert dict(reg.addresses("email")) == {"me": "me@x.io"}
+
+
+async def test_idle_listener_logs_no_errors(engine, redis_url, conn):
+    """redis-py 8 defaults socket_timeout to 5 s: a 5 s XREAD BLOCK on an idle stream used to
+    time out on the socket and log registry_listener_error every ~6 s. The block is now kept
+    below the client's socket timeout (here 0.6 s -> several idle cycles in ~2 s)."""
+    from redis.asyncio import Redis
+    from structlog.testing import capture_logs
+
+    client = Redis.from_url(redis_url, decode_responses=True, socket_timeout=0.6)
+    reg = make_registry(engine, client)
+    try:
+        assert reg.listen_block_ms < 600
+        with capture_logs() as logs:
+            await reg.start()
+            await asyncio.sleep(2.0)
+            await reg.stop()
+        assert not [e for e in logs if e["event"] == "registry_listener_error"], logs
+    finally:
+        await client.aclose()
+
+
+async def test_listener_treats_read_timeout_as_idle(engine, redis, conn):
+    """Safety net: a socket timeout during the blocking read means "no messages"."""
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+    from structlog.testing import capture_logs
+
+    reg = make_registry(engine, redis)
+    calls = 0
+
+    async def timing_out(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        raise RedisTimeoutError("Timeout reading from 127.0.0.1:6379")
+
+    reg._redis = type("R", (), {"xread": staticmethod(timing_out)})()
+    with capture_logs() as logs:
+        task = asyncio.create_task(reg._listen("0-0"))
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert calls >= 3  # retried immediately, no 1 s error back-off
+    assert not [e for e in logs if e["event"] == "registry_listener_error"], logs

@@ -30,6 +30,15 @@ ADMIN_KEY="nsa_demo_admin_key_0123456789abcdef"
 SOURCE_ID="demo-fixture-feed"
 
 [[ -x "$PY" ]] || { echo "missing $PY: run 'uv sync --all-packages' first" >&2; exit 1; }
+# Safety guards: this script DROPs the database and FLUSHes the Redis db it is pointed at.
+if [[ "$DB" != *_demo ]]; then
+  echo "refusing to run: DEMO_DB=$DB must end with _demo (it is dropped on every run)" >&2
+  exit 2
+fi
+if [[ ! "$REDIS_URL_DEMO" =~ ^redis://[^/]+/14$ ]]; then
+  echo "refusing to run: DEMO_REDIS_URL=$REDIS_URL_DEMO must use Redis db 14 (it is flushed)" >&2
+  exit 2
+fi
 for port in "$API_PORT" "$FIXTURE_PORT" "$SMTP_PORT_DEMO" $(seq $((BASE + 3)) $((BASE + 10))); do
   if "$PY" -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1',$port))!=0)"; then
     echo "port $port is busy (set DEMO_PORT_BASE)" >&2
@@ -45,6 +54,17 @@ PIDS=()
 cleanup() {
   local rc=$?
   for pid in "${PIDS[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  local deadline=$((SECONDS + 10)) alive
+  while :; do  # graceful stop for at most 10 s, then SIGKILL whatever is left
+    alive=()
+    for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && alive+=("$pid"); done
+    ((${#alive[@]} == 0 || SECONDS >= deadline)) && break
+    sleep 0.2
+  done
+  for pid in "${alive[@]}"; do
+    echo "== process $pid did not stop in 10 s: SIGKILL" >&2
+    kill -KILL "$pid" 2>/dev/null || true
+  done
   for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
   if [[ $rc -eq 0 ]]; then
     echo "== live demo PASSED (logs: $WORK/logs)"

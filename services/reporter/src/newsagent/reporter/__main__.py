@@ -45,6 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     settings = get_settings()
+    settings.require_no_llm_mock_in_prod()  # test/e2e switch, never in prod
     configure_logging("reporter")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)

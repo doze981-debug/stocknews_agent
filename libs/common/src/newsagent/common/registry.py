@@ -34,6 +34,7 @@ from newsagent.contracts.config import (
 from newsagent.contracts.events import TopicEvent
 from newsagent.contracts.topics import TopicProfile
 from redis.asyncio import Redis
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -42,6 +43,9 @@ log = structlog.get_logger(__name__)
 _TIER = {"aggregator": 0, "press": 1, "research": 2, "official": 3}
 ALERTS_PER_HOUR = 5
 LISTEN_BLOCK_MS = 5000
+# The XREAD block must end before the client's socket timeout (redis-py >= 8 defaults it to 5 s),
+# otherwise every idle block raises TimeoutError instead of returning no entries.
+MIN_LISTEN_BLOCK_MS = 100
 KINDS = ("telegram", "email")
 
 
@@ -290,6 +294,7 @@ class TopicRegistry:
         self._snap = _Snapshot(TopicsConfig(tenants=[], topics=[], provider_limits=self._limits))
         self._tasks: list[asyncio.Task[None]] = []
         self._refresh_lock = asyncio.Lock()
+        self.listen_block_ms = _listen_block_ms(redis, LISTEN_BLOCK_MS)
 
     def current(self) -> TopicsConfig:
         return self._snap.config
@@ -353,7 +358,15 @@ class TopicRegistry:
     async def _listen(self, last_id: str) -> None:
         while True:
             try:
-                res = await self._redis.xread({streams.TOPICS: last_id}, block=LISTEN_BLOCK_MS)
+                try:
+                    res = await self._redis.xread(
+                        {streams.TOPICS: last_id}, block=self.listen_block_ms
+                    )
+                except RedisTimeoutError:
+                    # Idle block that outlived the socket timeout (e.g. a client built with a
+                    # shorter one): no entries, not an error. last_id is unchanged.
+                    log.debug("registry_listener_idle_timeout")
+                    continue
                 if not res:
                     continue
                 relevant = False
@@ -379,6 +392,15 @@ class TopicRegistry:
                 raise
             except Exception:
                 log.exception("registry_reload_error")
+
+
+def _listen_block_ms(redis: Any, wanted_ms: int) -> int:
+    """`wanted_ms`, capped at half the client's socket timeout when one is set."""
+    kwargs = getattr(getattr(redis, "connection_pool", None), "connection_kwargs", {}) or {}
+    timeout_s = kwargs.get("socket_timeout")
+    if isinstance(timeout_s, int | float) and timeout_s > 0:
+        return max(MIN_LISTEN_BLOCK_MS, min(wanted_ms, int(timeout_s * 1000 / 2)))
+    return wanted_ms
 
 
 def _is_topic_event(fields: Mapping[Any, Any]) -> bool:

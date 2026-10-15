@@ -71,3 +71,14 @@ def test_validate_prod():
     short = Settings(env="prod", feedback_secret="x" * 31).validate_prod()
     assert any("32" in p for p in short)
     assert Settings(env="dev", feedback_secret="short").validate_prod() == []
+
+
+def test_validate_prod_rejects_llm_mock():
+    ok = {"env": "prod", "feedback_secret": "x" * 32}
+    problems = Settings(**ok, llm_mock_response='{"x": 1}').validate_prod()
+    assert any("LLM_MOCK_RESPONSE" in p for p in problems)
+    assert Settings(**ok, llm_mock_response="").validate_prod() == []
+    assert Settings(env="dev", llm_mock_response='{"x": 1}').validate_prod() == []
+    with pytest.raises(RuntimeError, match="LLM_MOCK_RESPONSE"):
+        Settings(env="prod", llm_mock_response="m").require_no_llm_mock_in_prod()
+    Settings(env="dev", llm_mock_response="m").require_no_llm_mock_in_prod()

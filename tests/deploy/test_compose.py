@@ -215,6 +215,7 @@ def test_prod_overrides(prod):
         assert svcs[svc]["deploy"]["resources"]["limits"]["memory"] == "256M"
     assert svcs["migrate"]["environment"]["ENV"] == "prod"
     assert svcs["bootstrap"]["environment"]["ENV"] == "prod"
+    assert svcs["bootstrap"]["deploy"]["resources"]["limits"]["memory"] == "128M"
     assert svcs["rsshub"]["deploy"]["resources"]["limits"]["memory"] == "512M"
     assert svcs["postgres"]["deploy"]["resources"]["limits"]["memory"] == "512M"
     assert svcs["redis"]["deploy"]["resources"]["limits"]["memory"] == "512M"
@@ -343,3 +344,8 @@ def test_dockerignore_keeps_needed_paths():
 
 def test_migrate_healthcheck_disabled(base):
     assert base["services"]["migrate"]["healthcheck"] == {"disable": True}
+
+
+def test_e2e_images_pinned(e2e):
+    image = e2e["services"]["mailpit"]["image"]
+    assert re.fullmatch(r"axllent/mailpit:v\d+\.\d+\.\d+", image), image
