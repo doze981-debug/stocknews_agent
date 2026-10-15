@@ -9,6 +9,7 @@ import asyncio
 import sys
 from collections.abc import Awaitable, Callable
 
+from newsagent.admin.import_yaml import import_yaml
 from newsagent.common import auth
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.db.engine import create_engine
@@ -89,13 +90,18 @@ async def cmd_seed_sources(engine: AsyncEngine, args: argparse.Namespace) -> int
     return 0
 
 
-# Subcommand -> coroutine. import-yaml is registered here by a later task.
+async def cmd_import_yaml(engine: AsyncEngine, args: argparse.Namespace) -> int:
+    return await import_yaml(engine, get_settings(), args.path, args.owner)
+
+
+# Subcommand -> coroutine.
 COMMANDS: dict[str, Handler] = {
     "create-user": cmd_create_user,
     "create-key": cmd_create_key,
     "add-channel": cmd_add_channel,
     "bootstrap": cmd_bootstrap,
     "seed-sources": cmd_seed_sources,
+    "import-yaml": cmd_import_yaml,
 }
 
 
@@ -114,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("bootstrap", help="create the admin user from ADMIN_API_KEY if no user exists")
     p = sub.add_parser("seed-sources", help="import the verified source catalog (idempotent)")
     p.add_argument("--file", default=DEFAULT_SEED, help=f"seed file (default {DEFAULT_SEED})")
+    p = sub.add_parser("import-yaml", help="import a phase-1 topics.yaml (idempotent)")
+    p.add_argument("path")
+    p.add_argument("--owner", required=True, help="email of the user who will own the topics")
     return parser
 
 
