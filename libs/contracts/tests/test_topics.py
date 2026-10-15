@@ -88,6 +88,12 @@ def test_profile_ok():
     assert profile().languages == ["en"]
 
 
+def test_profile_description_capped():
+    assert len(profile(description="d" * 500).description) == 500
+    with pytest.raises(ValidationError):
+        profile(description="d" * 501)
+
+
 @pytest.mark.parametrize(
     "over,match",
     [

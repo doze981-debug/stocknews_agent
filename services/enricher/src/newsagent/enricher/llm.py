@@ -10,6 +10,7 @@ from typing import get_args
 import litellm
 import structlog
 from newsagent.common.budget import LlmBudget
+from newsagent.common.prompt import prompt_safe
 from newsagent.contracts.config import TopicConfig
 from newsagent.contracts.events import Entity
 from pydantic import BaseModel
@@ -152,11 +153,17 @@ class LlmEnricher:
         return [self._model] + ([self._fallback] if self._fallback else [])
 
     async def enrich(self, title: str, text: str, topics: list[TopicConfig]) -> LlmResult | None:
+        # Every value is DATA inside a delimited block (<topics>, <article>): angle brackets are
+        # neutralised so no value can close its block, and a description is folded to one line
+        # so it cannot forge another "id: description" entry (spec 7.4).
         prompt = self._load(self._prompt_path).format_map(
             {
-                "title": title,
-                "text": text,
-                "topics": "\n".join(f"{t.id}: {t.description}" for t in topics),
+                "title": prompt_safe(" ".join(title.split())),
+                "text": prompt_safe(text),
+                "topics": "\n".join(
+                    f"{prompt_safe(t.id)}: {prompt_safe(' '.join(t.description.split()))}"
+                    for t in topics
+                ),
             }
         )
         topic_ids = {t.id for t in topics}

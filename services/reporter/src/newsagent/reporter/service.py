@@ -29,6 +29,7 @@ from newsagent.common.db.schema import reports, sources
 from newsagent.common.logging import bind_context
 from newsagent.common.metrics import REPORT_ITEMS, REPORTS_TOTAL
 from newsagent.common.notify import TELEGRAM_LIMIT, Notifier
+from newsagent.common.prompt import prompt_safe
 from newsagent.common.registry import TopicRegistry
 from newsagent.common.settings import Settings, utcnow
 from newsagent.contracts.events import ReportRequest
@@ -116,12 +117,6 @@ def md_text(value: str) -> str:
 def md_url(value: str) -> str:
     """Percent-encode the characters that would end a markdown link target."""
     return value.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
-
-
-def prompt_safe(value: str) -> str:
-    """Untrusted text interpolated inside a delimited prompt block (spec 7.4): angle brackets
-    are replaced so it can never close (or open) a <subject>/<items> block."""
-    return value.replace("<", "‹").replace(">", "›")
 
 
 def _strip_www(domain: str) -> str:

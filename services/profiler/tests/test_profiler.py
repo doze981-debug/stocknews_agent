@@ -15,7 +15,7 @@ from newsagent.contracts.topics import TopicProfile
 from newsagent.plugins.provider import ProviderItem
 from newsagent.profiler import llm as profiler_llm
 from newsagent.profiler.fallback import fallback_profile
-from newsagent.profiler.prompt import render_prompt
+from newsagent.profiler.prompt import render_prompt, shape_draft
 from newsagent.profiler.service import Profiler
 
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
@@ -594,3 +594,10 @@ def test_catalog_truncation_is_logged():
         text = render_prompt("$catalog", "x", rows)
     assert text.count("\n") == 299
     assert [e["event"] for e in logs] == ["profile_catalog_truncated"]
+
+
+def test_shape_draft_truncates_long_description():
+    out = shape_draft({"description": "word " * 400}, set())
+    assert len(out["description"]) <= 500
+    long_subject = "x" * 5000
+    assert len(fallback_profile(long_subject).description) <= 500

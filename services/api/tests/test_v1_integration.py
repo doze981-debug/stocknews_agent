@@ -530,6 +530,18 @@ async def test_put_profile_creates_new_version(http, db, redis):
         assert (await tr.get_active_profile(c, tid)).version == 2
 
 
+async def test_put_profile_rejects_oversized_description(http, db, redis):
+    a, h = await mkuser(db, "a@x.io")
+    tid = await mktopic(db, a, "prof-0002")
+    body = profile().model_dump(mode="json")
+    body["description"] = "x" * 501
+    r = await http.put(f"/v1/topics/{tid}/profile", headers=h, json=body)
+    assert r.status_code == 422
+    body["description"] = "x" * 500
+    r = await http.put(f"/v1/topics/{tid}/profile", headers=h, json=body)
+    assert r.status_code == 200, r.text
+
+
 # --------------------------------------------------------------------------- feedback
 
 

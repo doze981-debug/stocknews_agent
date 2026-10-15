@@ -129,10 +129,11 @@ MIN_QUERIES_PER_LANG = 3
 
 
 MAX_ENTITIES = 10
+MAX_DESCRIPTION = 500  # every topic's description enters shared enrichment prompts (spec 7.4)
 
 
 class TopicProfile(_Model):
-    description: str
+    description: str = Field(max_length=MAX_DESCRIPTION)
     languages: list[Literal["it", "en"]] = Field(min_length=1, max_length=2)
     queries: dict[str, list[str]]
     keywords_must_any: list[Annotated[str, Field(min_length=3)]] = Field(

@@ -6,7 +6,8 @@ from string import Template
 
 import structlog
 from newsagent.common.db.topics_repo import SourceRow
-from newsagent.contracts.topics import MAX_ENTITIES, MAX_QUERIES_PER_LANG
+from newsagent.common.prompt import prompt_safe
+from newsagent.contracts.topics import MAX_DESCRIPTION, MAX_ENTITIES, MAX_QUERIES_PER_LANG
 
 PROMPT_ID = "profile_v1"
 MAX_CATALOG_LINES = 300
@@ -30,7 +31,7 @@ def _cell(value: str) -> str:
 def _subject(value: str) -> str:
     # The subject is data inside <subject>...</subject>: it must not be able to close (or
     # reopen) the block, so angle brackets are replaced with look-alike characters.
-    return value.strip().replace("<", "‹").replace(">", "›")
+    return prompt_safe(value.strip())
 
 
 def catalog_table(catalog: list[SourceRow]) -> str:
@@ -81,6 +82,9 @@ def shape_draft(data: dict, catalog_ids: set[str]) -> dict:
     `validate_profile`. Types are left untouched: the contract rejects anything malformed.
     """
     out = dict(data)
+    desc = out.get("description")
+    if isinstance(desc, str):
+        out["description"] = " ".join(desc.split())[:MAX_DESCRIPTION]
     ids = out.get("source_ids")
     if isinstance(ids, list):
         known = [s for s in ids if isinstance(s, str) and s in catalog_ids]

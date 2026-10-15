@@ -106,7 +106,7 @@ async def _llm_scores(
     enricher = LlmEnricher(
         model,
         None,
-        root / "config" / "prompts" / "enrich_v1.md",
+        root / "config" / "prompts" / "enrich_v2.md",
         _NoBudget(),
     )
     out: dict[str, dict[str, float]] = {}

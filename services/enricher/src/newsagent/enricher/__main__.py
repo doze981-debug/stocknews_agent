@@ -56,7 +56,7 @@ async def main() -> None:
     llm = LlmEnricher(
         settings.llm_model,
         settings.llm_fallback_model,
-        settings.prompts_dir / "enrich_v1.md",
+        settings.prompts_dir / "enrich_v2.md",
         budget,
         settings.llm_mock_response,
     )
