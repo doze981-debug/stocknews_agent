@@ -745,11 +745,14 @@ def build_v1_router(
 
     @authed.get("/sources")
     async def list_sources(
+        user: User,
         status: Literal["active", "degraded", "disabled"] | None = None,
     ) -> list[dict[str, Any]]:
         async with engine.connect() as conn:
             rows = await tr.list_sources(conn, status={status} if status else None)
-        return [r.model_dump(mode="json") for r in rows]
+        # `config` may hold private feed URLs (tokens in imported phase-1 feeds): admins only.
+        hidden = None if user.role == "admin" else {"config"}
+        return [r.model_dump(mode="json", exclude=hidden) for r in rows]
 
     @authed.post("/sources", status_code=201)
     async def create_source(body: SourceSpec, _admin: Admin) -> dict[str, Any]:
@@ -770,16 +773,20 @@ def build_v1_router(
         return row.model_dump(mode="json")
 
     @authed.get("/sources/{source_id}/health")
-    async def source_health(source_id: str) -> dict[str, Any]:
+    async def source_health(source_id: str, user: User) -> dict[str, Any]:
         async with engine.connect() as conn:
             rows = await tr.get_sources(conn, [source_id])
             if not rows:
                 raise HTTPException(status_code=404, detail="source not found")
             fetches = await tr.list_source_fetches(conn, source_id)
+        if user.role != "admin":
+            # Raw fetch errors are repr(exc) and may carry URLs/credentials: admins only.
+            fetches = [{k: v for k, v in f.items() if k != "error"} for f in fetches]
         s = rows[0]
         return {
             "id": s.id,
             "status": s.status,
+            "status_reason": s.status_reason,
             "consecutive_failures": s.consecutive_failures,
             "last_success_at": s.last_success_at,
             "last_nonempty_at": s.last_nonempty_at,

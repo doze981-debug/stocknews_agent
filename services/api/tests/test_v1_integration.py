@@ -690,6 +690,9 @@ async def test_sources_admin_only_for_writes(http, db):
     src = await mksource(db)
     r = await http.get("/v1/sources", headers=hu)
     assert r.status_code == 200 and [s["id"] for s in r.json()] == [src]
+    assert "config" not in r.json()[0]  # feed URLs may carry private tokens: admins only
+    r = await http.get("/v1/sources", headers=ha)
+    assert r.json()[0]["config"] == {"feeds": ["https://www.ecb.europa.eu/rss/press.html"]}
     new = {
         "id": "fed-press",
         "name": "Fed press",
@@ -723,7 +726,10 @@ async def test_sources_admin_only_for_writes(http, db):
     assert r.status_code == 200
     health = r.json()
     assert health["status"] == "disabled" and health["consecutive_failures"] == 1
-    assert health["recent_fetches"][0]["error"] == "timeout"
+    assert health["recent_fetches"][0]["status"] == "error"
+    assert "error" not in health["recent_fetches"][0]  # raw errors: admins only
+    admin_health = (await http.get(f"/v1/sources/{src}/health", headers=ha)).json()
+    assert admin_health["recent_fetches"][0]["error"] == "timeout"
     assert (await http.get("/v1/sources/nope/health", headers=hu)).status_code == 404
 
 
