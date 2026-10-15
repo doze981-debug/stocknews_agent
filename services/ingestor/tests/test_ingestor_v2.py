@@ -336,3 +336,42 @@ async def test_profile_versions_propagated_to_store(engine, conn, fredis, http):
         )
     ).all()
     assert [tuple(r) for r in rows] == [("t1", 3), ("t2", 5), ("t3", 9)]
+
+
+async def test_catalog_client_used_only_for_source_jobs(fredis, http):
+    seen: list[object] = []
+
+    class Recording(FakeProvider):
+        async def fetch(self, topic, params, client):
+            seen.append(client)
+            return []
+
+    catalog = httpx.AsyncClient()
+    try:
+        ing = Ingestor(
+            FakeBus(),
+            fredis,
+            lambda: _config("t1"),
+            {"fake": Recording()},
+            http,
+            catalog_http=catalog,
+        )
+        await ing.handle_job(v2(["t1"], source_id="s1"))  # catalog source job
+        await ing.handle_job(v2(["t1"], source_id=None))  # query job
+        await ing.handle_job(v1("t1"))  # phase-1 job
+    finally:
+        await catalog.aclose()
+    assert seen == [catalog, http, http]
+
+
+async def test_without_catalog_client_everything_uses_the_normal_one(fredis, http):
+    seen: list[object] = []
+
+    class Recording(FakeProvider):
+        async def fetch(self, topic, params, client):
+            seen.append(client)
+            return []
+
+    ing = Ingestor(FakeBus(), fredis, lambda: _config("t1"), {"fake": Recording()}, http)
+    await ing.handle_job(v2(["t1"], source_id="s1"))
+    assert seen == [http]

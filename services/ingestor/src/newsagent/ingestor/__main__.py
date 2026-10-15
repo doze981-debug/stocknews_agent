@@ -31,6 +31,7 @@ async def main() -> None:
     # scholar provider's arXiv gate) only work if the instance is reused across jobs.
     providers = {name: cls() for name, cls in load_providers().items()}
     http = make_http_client(settings)
+    catalog_http = make_http_client(settings, allow_internal=True)
     ingestor = Ingestor(
         bus,
         redis,
@@ -39,6 +40,7 @@ async def main() -> None:
         http,
         engine,
         profile_version=registry.profile_version,
+        catalog_http=catalog_http,
     )
     stop = asyncio.Event()
     install_signal_handlers(stop)
@@ -59,6 +61,7 @@ async def main() -> None:
         await health.cleanup()
         await registry.stop()
         await http.aclose()
+        await catalog_http.aclose()
         await engine.dispose()
         await redis.aclose()
 

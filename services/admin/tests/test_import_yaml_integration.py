@@ -256,3 +256,18 @@ async def test_truncation_warnings(engine, owner, tmp_path, capsys):
     assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
     err = capsys.readouterr().err
     assert "keywords truncated" in err and "entities truncated" in err
+
+
+async def test_rsshub_feed_not_warned_but_rsshub_meta_route_is(engine, owner, tmp_path, capsys):
+    f = tmp_path / "t.yaml"
+    f.write_text(
+        _one_topic(
+            "  - id: me\n",
+            "    providers: {rss: {feeds: ['http://rsshub:1200/reuters/world/us',"
+            " 'http://rsshub:1200/rsshub/transform/html/x']}}\n",
+        )
+    )
+    assert await main(["import-yaml", str(f), "--owner", "o@x.io"]) == 0
+    err = capsys.readouterr().err
+    assert err.count("would be blocked by netguard") == 1
+    assert "internal_path" in err

@@ -193,11 +193,12 @@ DNS_CHECK_TIMEOUT_S = 3.0
 async def check_feed(settings: Settings, topic_id: str, url: str) -> None:
     """Warn when netguard would refuse `url` under the current settings (never raises)."""
     allow = netguard.effective_allow_hosts(settings)
+    # Reports what the catalog client (the only one allowed internal services) would do.
     internal = netguard.effective_internal_services(settings)
     try:
         u = httpx.URL(url)
         netguard.check_url(u, allow, internal)
-        port = u.port or (443 if u.scheme.lower() == "https" else 80)
+        port = u.port or netguard._DEFAULT_PORTS.get(u.scheme.lower(), 80)
         async with asyncio.timeout(DNS_CHECK_TIMEOUT_S):
             await netguard.resolve_public(u.host, port, allow, internal)
     except netguard.UnsafeURLError as exc:
@@ -229,7 +230,7 @@ async def import_yaml(
     settings: Settings,
     path: str,
     owner_email: str,
-    tenant: str | None = None,
+    tenant_id: str | None = None,
 ) -> int:
     _Warnings.count = 0
     try:
@@ -243,12 +244,12 @@ async def import_yaml(
         print(f"error: no such user: {owner_email}", file=sys.stderr)
         return 1
 
-    if tenant is not None and not any(x.id == tenant for x in cfg.tenants):
-        print(f"error: unknown tenant {tenant!r}", file=sys.stderr)
+    if tenant_id is not None and not any(x.id == tenant_id for x in cfg.tenants):
+        print(f"error: unknown tenant {tenant_id!r}", file=sys.stderr)
         return 1
-    selected = [t for t in cfg.topics if tenant is None or t.tenant == tenant]
+    selected = [t for t in cfg.topics if tenant_id is None or t.tenant == tenant_id]
     tenants_in = sorted({t.tenant for t in selected})
-    if tenant is None and len(tenants_in) > 1:
+    if tenant_id is None and len(tenants_in) > 1:
         _warn(
             f"topics of {len(tenants_in)} tenants ({', '.join(tenants_in)}) go to one owner; "
             "use --tenant to import one"
@@ -260,6 +261,12 @@ async def import_yaml(
     used_tenants: set[str] = set()
     for t in selected:
         tid = topic_id_for(t.id)
+        feeds = list(dict.fromkeys((t.providers.get("rss") or {}).get("feeds") or []))
+        async with engine.connect() as probe:
+            already = await tr.get_topic(probe, tid, owner_id=None) is not None
+        if not already:  # DNS checks run before (outside) the write transaction
+            for u in feeds:
+                await check_feed(settings, t.id, u)
         try:
             async with engine.begin() as conn:
                 existing = await tr.get_topic(conn, tid, owner_id=None)
@@ -270,10 +277,7 @@ async def import_yaml(
                     skipped += 1
                     used_tenants.add(t.tenant)
                     continue
-                feeds = list((t.providers.get("rss") or {}).get("feeds") or [])
-                specs = [feed_spec(u) for u in dict.fromkeys(feeds)]
-                for u in dict.fromkeys(feeds):
-                    await check_feed(settings, t.id, u)
+                specs = [feed_spec(u) for u in feeds]
                 for spec in specs:
                     await tr.upsert_source(conn, spec, created_by="user")
                 catalog = {s.id for s in await tr.list_sources(conn, {"active"})}

@@ -56,12 +56,15 @@ class Ingestor:
         clock: Callable[[], datetime] = utcnow,
         *,
         profile_version: Callable[[str], int | None] = _no_version,
+        catalog_http: httpx.AsyncClient | None = None,
     ) -> None:
         self._bus = bus
         self._redis = redis
         self._config = config_provider
         self._providers = providers  # one instance per provider, reused (per-instance gates)
         self._http = http
+        # Only catalog-source jobs may reach internal services (e.g. rsshub); query jobs never.
+        self._catalog_http = catalog_http or http
         self._engine = engine
         self._clock = clock
         self._profile_version = profile_version
@@ -117,7 +120,8 @@ class Ingestor:
 
         started = self._clock()
         try:
-            items = await provider.fetch(topic, job.params, self._http)
+            http = self._catalog_http if job.source_id is not None else self._http
+            items = await provider.fetch(topic, job.params, http)
         except Exception as exc:  # noqa: BLE001 - next scheduled cycle retries (job acked)
             await breaker.record_failure()
             PROVIDER_ERRORS.labels(job.provider).inc()

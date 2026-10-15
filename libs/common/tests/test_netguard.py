@@ -654,47 +654,101 @@ async def test_internal_service_scheme_still_enforced():
     assert ei.value.reason == "scheme"
 
 
-async def test_redirect_to_internal_service_allowed_and_to_other_port_blocked():
+async def test_redirects_into_internal_service_blocked():
     def handler(request):
         if request.url.host == "example.com":
-            target = "/go-ok" if request.url.path == "/ok" else "/go-bad"
-            dest = "http://rsshub:1200/feed" if target == "/go-ok" else "http://rsshub:22/x"
+            dest = {"/a": "http://rsshub:1200/feed", "/b": "http://rsshub:22/x"}[request.url.path]
             return httpx.Response(302, headers={"Location": dest})
+        if request.url.path == "/loop":
+            return httpx.Response(302, headers={"Location": "http://rsshub:1200/feed"})
         return httpx.Response(200, text="feed")
 
-    async with make_http_client(_prod(), transport=_mock(handler)) as client:
-        r = await client.get("https://example.com/ok")
-        assert r.text == "feed"
+    async with make_http_client(_prod(), transport=_mock(handler), allow_internal=True) as c:
+        for path, reason in (("/a", "internal_redirect"), ("/b", "port")):
+            with pytest.raises(UnsafeURLError) as ei:
+                await c.get("https://example.com" + path)
+            assert ei.value.reason == reason
+        # even from an internal origin
         with pytest.raises(UnsafeURLError) as ei:
-            await client.get("https://example.com/bad")
-    assert ei.value.reason == "port"
+            await c.get("http://rsshub:1200/loop")
+        assert ei.value.reason == "internal_redirect"
+        assert (await c.get("http://rsshub:1200/feed")).text == "feed"
+
+
+async def test_internal_services_only_with_allow_internal():
+    ok = _mock(lambda r: httpx.Response(200, text="feed"))
+    async with make_http_client(_prod(), transport=ok) as plain:  # default: False
+        with pytest.raises(UnsafeURLError):
+            await plain.get("http://rsshub:1200/feed")
+    async with make_http_client(_prod(), transport=ok, allow_internal=True) as catalog:
+        assert (await catalog.get("http://rsshub:1200/feed")).text == "feed"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/rsshub/transform/html/http%3A%2F%2Fx",
+        "/RSSHub/x",
+        "//rsshub//x",
+        "/./rsshub/x",
+        "/a/../rsshub/x",
+        "/%72sshub/x",
+        "/%2572sshub/x",
+        "/rsshub",
+        "/rsshub?x=1",
+        "/\\rsshub/x",
+    ],
+)
+async def test_internal_service_rsshub_prefix_denied(path):
+    async with make_http_client(
+        _prod(), transport=_mock(lambda r: httpx.Response(200)), allow_internal=True
+    ) as c:
+        with pytest.raises(UnsafeURLError) as ei:
+            await c.get("http://rsshub:1200" + path)
+    assert ei.value.reason == "internal_path"
+
+
+async def test_internal_service_normal_routes_allowed():
+    async with make_http_client(
+        _prod(), transport=_mock(lambda r: httpx.Response(200, text="ok")), allow_internal=True
+    ) as c:
+        for path in ("/reuters/world/us", "/rsshubx/y", "/x/rsshub"):
+            assert (await c.get("http://rsshub:1200" + path)).text == "ok"
 
 
 async def test_internal_service_not_applied_when_unlisted():
     s = _prod(netguard_internal_services=[])
-    client = make_http_client(s, transport=_mock(lambda r: httpx.Response(200)))
+    client = make_http_client(
+        s, transport=_mock(lambda r: httpx.Response(200)), allow_internal=True
+    )
     async with client:
         with pytest.raises(UnsafeURLError):
             await client.get("http://rsshub:1200/feed")
 
 
 async def test_internal_service_keeps_size_cap():
-    s = _prod()
     client = make_http_client(
-        s, transport=_mock(lambda r: httpx.Response(200, content=b"x" * 100)), max_bytes=10
+        _prod(),
+        transport=_mock(lambda r: httpx.Response(200, content=b"x" * 100)),
+        max_bytes=10,
+        allow_internal=True,
     )
     async with client:
         with pytest.raises(ResponseTooLarge):
             await client.get("http://rsshub:1200/feed")
 
 
-async def test_internal_service_metric():
-    before = REGISTRY.get_sample_value(
-        "netguard_internal_service_total", {"service": "rsshub:1200"}
-    )
-    netguard.check_url(httpx.URL("http://rsshub:1200/"), set(), frozenset({"rsshub:1200"}))
-    after = REGISTRY.get_sample_value("netguard_internal_service_total", {"service": "rsshub:1200"})
-    assert after == (before or 0) + 1
+async def test_internal_service_metric_counted_once_per_request():
+    key = {"service": "rsshub:1200"}
+    before = REGISTRY.get_sample_value("netguard_internal_service_total", key) or 0
+    async with make_http_client(
+        _prod(), transport=GuardedTransport(set(), internal={"rsshub:1200"}), allow_internal=True
+    ) as c:
+        # connection fails (no such host here) but the guard ran in client AND transport
+        with pytest.raises(Exception):  # noqa: B017
+            await c.get("http://rsshub:1200/feed")
+    after = REGISTRY.get_sample_value("netguard_internal_service_total", key) or 0
+    assert after == before + 1
 
 
 @pytest.mark.parametrize(

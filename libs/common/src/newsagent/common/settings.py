@@ -2,6 +2,7 @@
 
 import ipaddress
 import re
+import socket
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -83,7 +84,11 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: IP literal not allowed"
                 )
-            if re.fullmatch(r"[0-9.]+", host):
+            try:  # legacy forms too: 0x7f000001, 0x7f.1, 0177.0.0.1, 127.1, 2130706433
+                socket.inet_aton(host)
+            except OSError:
+                pass
+            else:
                 raise ValueError(
                     f"NETGUARD_INTERNAL_SERVICES entry {raw!r}: IP literal not allowed"
                 )

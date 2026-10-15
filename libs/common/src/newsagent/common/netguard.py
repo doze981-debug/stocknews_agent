@@ -20,8 +20,12 @@ Layers:
 ``NETGUARD_INTERNAL_SERVICES`` (exact ``host:port`` pairs, default ``rsshub:1200``) is honoured
 in every environment: a request whose lowercased host and effective port match an entry exactly
 may resolve to private IPs and use that port. Anything else about that host (other ports,
-the same port on another host) stays blocked; redirects are re-checked per hop; size,
-deadline and decompression caps still apply.
+the same port on another host) stays blocked; size, deadline and decompression caps still
+apply. The exception is deliberately narrow: only clients built with
+``make_http_client(..., allow_internal=True)`` (the ingestor's catalog-source client) honour it;
+it is matched on the ORIGINAL request URL only (a redirect hop into an internal service is
+refused, reason ``internal_redirect``); and paths under ``/rsshub/`` (RSSHub's meta and
+transform routes, which fetch arbitrary URLs) are refused (reason ``internal_path``).
 
 Proxies: ``GuardedTransport`` never uses ``HTTP(S)_PROXY``/``ALL_PROXY`` (the client
 is built with ``trust_env=False`` and a single transport). The production VPS has no
@@ -36,9 +40,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import posixpath
 import re
 import socket
 import typing
+import urllib.parse
 import zlib
 from collections.abc import AsyncIterator, Iterable
 
@@ -96,6 +102,28 @@ def is_internal_service(
     return f"{host.lower()}:{port}" in internal
 
 
+DENIED_INTERNAL_PREFIXES = ("/rsshub",)
+
+
+def normalize_path(raw_path: str) -> str:
+    """Lowercased path with percent-escapes decoded (repeatedly), backslashes turned into
+    slashes and ``//``, ``/./`` and ``/../`` resolved, so prefix checks cannot be dodged."""
+    path = raw_path.split("?", 1)[0].split("#", 1)[0]
+    for _ in range(4):
+        decoded = urllib.parse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    path = path.replace("\\", "/").lower()
+    norm = posixpath.normpath("/" + path.lstrip("/"))
+    return "/" + norm.lstrip("/")
+
+
+def _denied_internal_path(raw_path: str) -> bool:
+    norm = normalize_path(raw_path)
+    return any(norm == p or norm.startswith(p + "/") for p in DENIED_INTERNAL_PREFIXES)
+
+
 def is_public_ip(ip: IPAddress) -> bool:
     """True only for globally routable unicast addresses.
 
@@ -140,6 +168,10 @@ def _parse_ip(host: str) -> IPAddress | None:
         except OSError:
             return None
     return None
+
+
+def _host_port(url: httpx.URL) -> tuple[str, int]:
+    return url.host.lower(), url.port or _DEFAULT_PORTS.get(url.scheme.lower(), 0)
 
 
 def _redact(url: httpx.URL) -> str:
@@ -202,9 +234,8 @@ def check_url(
         raise _block("invalid_url", "URL without host")
     port = url.port or _DEFAULT_PORTS[scheme]
     internal_hit = is_internal_service(host, port, internal)
-    if internal_hit:
-        NETGUARD_INTERNAL.labels(service=f"{host}:{port}").inc()
-        log.info("netguard_internal_service", service=f"{host}:{port}")
+    if internal_hit and _denied_internal_path(url.raw_path.decode("ascii", "replace")):
+        raise _block("internal_path", f"path not allowed on internal service {_redact(url)}")
     allowed = host in allow_hosts or internal_hit
     if port not in ALLOWED_PORTS and not allowed:
         raise _block("port", f"port {port} not allowed: {_redact(url)}")
@@ -505,7 +536,19 @@ class GuardedClient(httpx.AsyncClient):
     ) -> httpx.Response:
         history: list[httpx.Response] = []
         while True:
-            check_url(request.url, self._allow, self._internal)
+            if history:  # redirect hop: internal services are matched on the original URL only
+                if is_internal_service(*_host_port(request.url), self._internal):
+                    raise _block(
+                        "internal_redirect",
+                        f"redirect into internal service {_redact(request.url)}",
+                    )
+                check_url(request.url, self._allow)
+            else:
+                check_url(request.url, self._allow, self._internal)
+                hp = _host_port(request.url)
+                if is_internal_service(*hp, self._internal):
+                    NETGUARD_INTERNAL.labels(service=f"{hp[0]}:{hp[1]}").inc()
+                    log.info("netguard_internal_service", service=f"{hp[0]}:{hp[1]}")
             request.headers["Accept-Encoding"] = "identity"
             response = await super().send(request, stream=True, auth=auth, follow_redirects=False)
             try:
@@ -568,10 +611,15 @@ def make_http_client(
     timeout_s: float | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     max_bytes: int | None = None,
+    allow_internal: bool = False,
 ) -> httpx.AsyncClient:
-    """The only sanctioned way for services to build an outbound HTTP client."""
+    """The only sanctioned way for services to build an outbound HTTP client.
+
+    ``allow_internal=True`` (catalog-source fetching only) makes the client honour
+    ``NETGUARD_INTERNAL_SERVICES``; every other client never reaches internal services.
+    """
     allow = effective_allow_hosts(settings)
-    internal = effective_internal_services(settings)
+    internal = effective_internal_services(settings) if allow_internal else frozenset()
     timeout = settings.http_timeout_s if timeout_s is None else timeout_s
     return GuardedClient(
         allow_hosts=allow,
