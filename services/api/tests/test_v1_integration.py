@@ -792,7 +792,7 @@ async def test_legacy_api_key_alias_admin(http, db, redis):
 
 async def test_check_startup_prod_rules(db):
     await check_startup(Settings(env="dev"), db)  # dev: never refuses
-    prod = {"env": "prod", "feedback_secret": SECRET}
+    prod = {"env": "prod", "feedback_secret": SECRET, "public_base_url": "https://n.example.com"}
     with pytest.raises(RuntimeError, match="ADMIN_API_KEY"):
         await check_startup(Settings(**prod), db)
     await check_startup(Settings(**prod, admin_api_key="nsa_" + "k" * 30), db)
@@ -803,9 +803,13 @@ async def test_check_startup_prod_rules(db):
 
 
 def test_create_app_prod_requires_feedback_secret(engine, bus, redis):
+    url = "https://n.example.com"
     with pytest.raises(RuntimeError, match="FEEDBACK_SECRET"):
-        make_app(engine, bus, redis, Clock(), env="prod", feedback_secret="")
-    make_app(engine, bus, redis, Clock(), env="prod", api_key="")  # users checked at startup
+        make_app(engine, bus, redis, Clock(), env="prod", feedback_secret="", public_base_url=url)
+    with pytest.raises(RuntimeError, match="PUBLIC_BASE_URL"):  # default http://localhost
+        make_app(engine, bus, redis, Clock(), env="prod", api_key="")
+    # users checked at startup
+    make_app(engine, bus, redis, Clock(), env="prod", api_key="", public_base_url=url)
 
 
 class FailingBus:

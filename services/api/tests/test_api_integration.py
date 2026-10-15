@@ -44,6 +44,9 @@ def cfg(tmp_path):
     return load_topics(p)
 
 
+PUBLIC_URL = "https://news.example.com"
+
+
 def make_app(engine, bus, redis, cfg, api_key="secret", env="dev"):
     return create_app(Settings(api_key=api_key, env=env), engine, bus, redis, lambda: cfg)
 
@@ -65,7 +68,11 @@ def test_prod_startup_rules(engine, bus, redis, cfg):
     with pytest.raises(RuntimeError, match="FEEDBACK_SECRET"):
         make_app(engine, bus, redis, cfg, api_key="secret", env="prod")
     create_app(
-        Settings(api_key="", env="prod", feedback_secret="s" * 32), engine, bus, redis, lambda: cfg
+        Settings(api_key="", env="prod", feedback_secret="s" * 32, public_base_url=PUBLIC_URL),
+        engine,
+        bus,
+        redis,
+        lambda: cfg,
     )
 
 
@@ -322,7 +329,7 @@ async def test_whitespace_key_is_stripped(engine, bus, redis, cfg):
     async with client(app) as c:
         assert (await c.get("/articles", headers=KEY)).status_code == 200
     app = create_app(
-        Settings(api_key="  ", env="prod", feedback_secret="s" * 32),
+        Settings(api_key="  ", env="prod", feedback_secret="s" * 32, public_base_url=PUBLIC_URL),
         engine,
         bus,
         redis,

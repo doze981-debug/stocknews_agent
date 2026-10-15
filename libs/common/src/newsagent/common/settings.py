@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -106,12 +107,24 @@ class Settings(BaseSettings):
         if problems := self.llm_mock_problems():
             raise RuntimeError("; ".join(problems))
 
+    def public_base_url_problems(self) -> list[str]:
+        """With ENV=prod PUBLIC_BASE_URL builds the feedback links in report emails: it must
+        be a public https URL, never empty or localhost (the links would all be dead)."""
+        if self.env != "prod":
+            return []
+        parts = urlsplit(self.public_base_url.strip())
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not host or host in _LOCAL_HOSTS or _is_loopback(host):
+            return ["PUBLIC_BASE_URL must be a public https:// URL (not localhost) when ENV=prod"]
+        return []
+
     def validate_prod(self) -> list[str]:
         """Configuration problems that must stop the API from starting when ENV=prod."""
         problems: list[str] = []
         if self.env != "prod":
             return problems
         problems.extend(self.llm_mock_problems())
+        problems.extend(self.public_base_url_problems())
         if not self.feedback_secret:
             problems.append("FEEDBACK_SECRET must be set when ENV=prod")
         elif len(self.feedback_secret) < MIN_FEEDBACK_SECRET_LEN:
@@ -120,6 +133,19 @@ class Settings(BaseSettings):
                 "when ENV=prod"
             )
         return problems
+
+
+_LOCAL_HOSTS = frozenset({"localhost", "localhost.localdomain", "0.0.0.0"})
+
+
+def _is_loopback(host: str) -> bool:
+    if host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
 
 
 @lru_cache

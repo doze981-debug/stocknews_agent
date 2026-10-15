@@ -259,6 +259,7 @@ def test_env_example_documents_topic_manager_and_prod_rules():
         assert key in _env_keys(text), key
     # The api refuses to start in prod without these: the file must say so.
     assert "32" in text and "FEEDBACK_SECRET" in text
+    assert re.search(r"ENV=prod.*PUBLIC_BASE_URL.*https://", text, re.DOTALL)
     assert re.search(r"ENV=prod.*(user|ADMIN_API_KEY)", text, re.IGNORECASE | re.DOTALL)
     assert '["rsshub:1200"]' in text
 

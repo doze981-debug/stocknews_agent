@@ -897,3 +897,25 @@ def test_markdown_escapes_titles_and_unsafe_urls():
     assert "1. [A \\[b\\] \\(c\\)](https://x.io/p_%281%29%20q)" in out
     assert "2. evil \\[x\\]\\(javascript:alert\\(1\\)\\)" in out
     assert "](javascript" not in out
+
+
+async def test_prod_reporter_refuses_local_public_base_url(engine, redis):
+    secret = "s" * 32
+    for url in ("http://localhost:8080", "https://127.0.0.1", ""):
+        with pytest.raises(RuntimeError, match="PUBLIC_BASE_URL"):
+            await make_reporter(
+                engine,
+                redis,
+                clock=lambda: T0,
+                feedback_secret=secret,
+                env="prod",
+                public_base_url=url,
+            )
+    await make_reporter(
+        engine,
+        redis,
+        clock=lambda: T0,
+        feedback_secret=secret,
+        env="prod",
+        public_base_url="https://news.example.com",
+    )

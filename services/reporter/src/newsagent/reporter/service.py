@@ -148,6 +148,8 @@ class Reporter:
         self._redis = redis
         self._lag = timedelta(minutes=settings.report_lag_minutes)
         self._prompt = Path(settings.prompts_dir) / PROMPT_NAME
+        if problems := settings.public_base_url_problems():  # feedback links would be dead
+            raise RuntimeError("; ".join(problems))
         self._base_url = settings.public_base_url.rstrip("/")
         self._secret = settings.feedback_secret
         if not self._secret:

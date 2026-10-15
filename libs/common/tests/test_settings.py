@@ -67,14 +67,15 @@ def test_validate_prod():
     assert Settings(env="dev").validate_prod() == []
     problems = Settings(env="prod").validate_prod()
     assert any("FEEDBACK_SECRET" in p for p in problems)
-    assert Settings(env="prod", feedback_secret="x" * 32).validate_prod() == []
+    ok_url = {"public_base_url": "https://news.example.com"}
+    assert Settings(env="prod", feedback_secret="x" * 32, **ok_url).validate_prod() == []
     short = Settings(env="prod", feedback_secret="x" * 31).validate_prod()
     assert any("32" in p for p in short)
     assert Settings(env="dev", feedback_secret="short").validate_prod() == []
 
 
 def test_validate_prod_rejects_llm_mock():
-    ok = {"env": "prod", "feedback_secret": "x" * 32}
+    ok = {"env": "prod", "feedback_secret": "x" * 32, "public_base_url": "https://n.example.com"}
     problems = Settings(**ok, llm_mock_response='{"x": 1}').validate_prod()
     assert any("LLM_MOCK_RESPONSE" in p for p in problems)
     assert Settings(**ok, llm_mock_response="").validate_prod() == []
@@ -82,3 +83,28 @@ def test_validate_prod_rejects_llm_mock():
     with pytest.raises(RuntimeError, match="LLM_MOCK_RESPONSE"):
         Settings(env="prod", llm_mock_response="m").require_no_llm_mock_in_prod()
     Settings(env="dev", llm_mock_response="m").require_no_llm_mock_in_prod()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://localhost:8080",
+        "https://localhost",
+        "https://127.0.0.1:8443",
+        "https://[::1]/",
+        "https://0.0.0.0",
+        "http://news.example.com",
+        "news.example.com",
+        "https://api.localhost",
+    ],
+)
+def test_validate_prod_rejects_bad_public_base_url(url):
+    s = Settings(env="prod", feedback_secret="x" * 32, public_base_url=url)
+    assert any("PUBLIC_BASE_URL" in p for p in s.validate_prod())
+    assert Settings(env="dev", public_base_url=url).validate_prod() == []
+
+
+def test_validate_prod_accepts_public_https_base_url():
+    s = Settings(env="prod", feedback_secret="x" * 32, public_base_url="https://news.example.com")
+    assert s.validate_prod() == []

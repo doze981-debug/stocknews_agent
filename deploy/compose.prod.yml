@@ -4,7 +4,8 @@
 #
 # Start rules with ENV=prod (deploy/.env): the api refuses to start when FEEDBACK_SECRET is
 # missing or shorter than 32 characters, or when no user exists and ADMIN_API_KEY is empty
-# (bootstrap creates the admin user from ADMIN_API_KEY on the first start).
+# (bootstrap creates the admin user from ADMIN_API_KEY on the first start). The api and the
+# reporter also refuse PUBLIC_BASE_URL unless it is a public https:// URL (feedback links).
 # NETGUARD_ALLOW_HOSTS is ignored in prod.
 
 x-python-service: &python-service
