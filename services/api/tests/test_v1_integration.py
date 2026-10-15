@@ -857,3 +857,26 @@ async def test_put_profile_on_error_topic_checks_capacity(http, db, redis):
     r = await http.put("/v1/topics/err-0002/profile", headers=h, json=body)
     assert r.status_code == 200
     assert (await topic_row(db, "err-0002")).status == "active"
+
+
+async def test_create_publishes_before_commit(db, bus, redis, clock):
+    """Ruling: the profile request is published inside the create transaction, so a Redis
+    failure rolls the topic back (the profiler retries requests that race the commit)."""
+    _, h = await mkuser(db, "a@x.io")
+    seen: list[bool] = []
+
+    class Spy:
+        async def publish(self, stream, event):
+            if stream == streams.PROFILE_REQUESTS:
+                async with db.connect() as c:  # separate connection: sees committed rows only
+                    seen.append(await tr.get_topic(c, event.topic_id, owner_id=None) is not None)
+            return await bus.publish(stream, event)
+
+    app = make_app(db, Spy(), redis, clock)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post(
+            "/v1/topics", headers=h, json={"subject": "Spread BTP", "report_every": "1d"}
+        )
+    assert r.status_code == 202
+    assert seen == [False]  # not committed yet when published
+    assert (await topic_row(db, r.json()["id"])) is not None

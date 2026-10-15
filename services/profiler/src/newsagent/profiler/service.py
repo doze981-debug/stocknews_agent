@@ -76,6 +76,17 @@ def _parse_feed(content: bytes) -> tuple[bool, int]:
     return bool(parsed.get("version")), len(parsed.entries)
 
 
+# The API publishes ProfileRequest(create) before committing the topic row (so a publish
+# failure rolls the creation back). A create request for a topic not yet visible and younger
+# than this is retried (not acked): the worker reaper redelivers it after its idle timeout.
+CREATE_RACE_WINDOW_S = 120
+CREATE_RECHECK_DELAY_S = 0.5
+
+
+class TopicNotVisibleYet(Exception):
+    """Transient: the topic of a fresh create request is not committed yet (retry later)."""
+
+
 class Profiler:
     def __init__(
         self,
@@ -97,6 +108,8 @@ class Profiler:
         self._llm = llm_call
         self._providers = providers
         self._clock = clock
+        self.create_recheck_delay_s = CREATE_RECHECK_DELAY_S
+        self._sleep = asyncio.sleep  # injectable for tests
         self._settings = settings or get_settings()
         self._prompt_path = prompt_path or self._settings.prompts_dir / f"{PROMPT_ID}.md"
         self._template: str | None = None
@@ -375,11 +388,23 @@ class Profiler:
         finally:
             PROFILER_DURATION_S.observe(time.monotonic() - started_mono)
 
+    def _may_race_api_commit(self, req: ProfileRequest) -> bool:
+        """A recent create request whose topic is not visible may precede the API's commit."""
+        age = (self._clock() - req.requested_at).total_seconds()
+        return req.reason == "create" and age < CREATE_RACE_WINDOW_S
+
     async def _handle(self, req: ProfileRequest, started: datetime) -> None:
         async with self._engine.connect() as conn:
             # Internal service read: the request comes from the API, which already enforced
             # ownership; the profiler acts for whoever owns the topic.
             topic = await tr.get_topic(conn, req.topic_id, owner_id=None)
+            if topic is None and self._may_race_api_commit(req):
+                # The API publishes the create request just before committing the topic row:
+                # wait briefly and look again before giving up on this delivery.
+                await self._sleep(self.create_recheck_delay_s)
+                topic = await tr.get_topic(conn, req.topic_id, owner_id=None)
+                if topic is None:
+                    raise TopicNotVisibleYet(req.topic_id)
             if topic is None:
                 log.warning("profile_request_unknown_topic")
                 return

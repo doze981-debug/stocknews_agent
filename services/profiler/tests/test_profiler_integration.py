@@ -315,7 +315,38 @@ async def test_missing_owner_marks_topic_error(engine, redis, bus, conn):
 
 
 async def test_unknown_topic_is_acked_silently(engine, redis, bus, conn):
-    await make(engine, redis, bus, llm_profile()).handle(request())  # no exception
+    # older than the API-commit race window, or not a create: ack and log, never raise
+    old = make(engine, redis, bus, llm_profile(), clock=lambda: NOW + timedelta(seconds=121))
+    old.create_recheck_delay_s = 0
+    await old.handle(request())
+    fresh = make(engine, redis, bus, llm_profile())
+    fresh.create_recheck_delay_s = 0
+    await fresh.handle(request("regenerate"))
+
+
+async def test_create_racing_api_commit_is_retried(engine, redis, bus, conn):
+    """The API publishes before committing: the first delivery may not see the topic yet."""
+    from newsagent.profiler.service import TopicNotVisibleYet
+
+    prof = make(engine, redis, bus, llm_profile(), clock=lambda: NOW + timedelta(seconds=1))
+    prof.create_recheck_delay_s = 0
+    with pytest.raises(TopicNotVisibleYet):
+        await prof.handle(request())  # not acked by the worker -> redelivered later
+    owner = await setup(conn)  # the API transaction commits
+    await prof.handle(request())
+    topic = await tr.get_topic(conn, TID, owner_id=owner)
+    assert topic.status == "active" and topic.active_profile_version == 1
+
+
+async def test_create_recheck_sees_row_committed_during_wait(engine, redis, bus, conn):
+    prof = make(engine, redis, bus, llm_profile())
+
+    async def commit_during_wait(_delay):
+        await setup(conn)
+
+    prof._sleep = commit_during_wait
+    await prof.handle(request())
+    assert (await tr.get_topic(conn, TID, owner_id=None)).status == "active"
 
 
 async def test_regenerate_on_active_topic_keeps_report_schedule(engine, redis, bus, conn):
