@@ -112,3 +112,85 @@ async def test_domain_rate_limit(redis):
     assert clock.t == t
     await f.get("https://example.com/3", rate_per_min=60)
     assert await redis.exists("rl:domain:example.com")
+
+
+async def test_robots_truncated_at_last_newline(redis):
+    body = "User-agent: *\nDisallow: /secret\n" + ("# pad\n" * 100_000)
+    assert len(body) > 512 * 1024
+    f, _, _ = make(redis, robots(body))
+    assert not await f.allowed("https://example.com/secret")
+    cached = await redis.get("robots:example.com")
+    assert len(cached.encode()) <= 512 * 1024 and cached.endswith("\n")
+
+
+async def test_robots_url_has_no_userinfo(redis):
+    f, calls, _ = make(redis, robots(""))
+    await f.allowed("https://user:pw@Example.com:8443/a")
+    assert calls == ["https://example.com:8443/robots.txt"]
+
+
+async def test_robots_429_temporary_disallow(redis):
+    f, calls, _ = make(redis, robots("", 429))
+    assert not await f.allowed("https://example.com/a")
+    assert not await f.allowed("https://example.com/a")
+    assert len(calls) == 1
+    assert 0 < await redis.ttl("robots:example.com:down") <= 300
+
+
+async def test_robots_failure_negative_cache(redis):
+    n = 0
+
+    def boom(req):
+        nonlocal n
+        n += 1
+        raise httpx.ConnectError("down")
+
+    f, _, _ = make(redis, boom)
+    assert await f.allowed("https://dead.com/a")
+    assert await f.allowed("https://dead.com/b")
+    assert n == 1
+    assert 0 < await redis.ttl("robots:dead.com:failed") <= 300
+
+
+async def test_robots_unsafe_url_negative_cache(redis):
+    from newsagent.common.netguard import UnsafeURLError
+
+    n = 0
+
+    def blocked(req):
+        nonlocal n
+        n += 1
+        raise UnsafeURLError("blocked")
+
+    f, _, _ = make(redis, blocked)
+    assert await f.allowed("https://x.com/a")
+    assert await f.allowed("https://x.com/a")
+    assert n == 1
+
+
+async def test_version_suffixed_ua_matches_product_token(redis):
+    f, _, _ = make(redis, robots(f"User-agent: {UA}\nDisallow: /\n"))
+    f._ua = f"{UA}/1.2 (+https://example.com/bot)"
+    assert not await f.allowed("https://example.com/a")
+
+
+async def test_wildcard_dollar_longest_match(redis):
+    body = "User-agent: *\nDisallow: /*.pdf$\nDisallow: /a/\nAllow: /a/ok/\n"
+    f, _, _ = make(redis, robots(body))
+    assert not await f.allowed("https://example.com/doc.pdf")
+    assert await f.allowed("https://example.com/doc.pdf?x=1")
+    assert not await f.allowed("https://example.com/a/x")
+    assert await f.allowed("https://example.com/a/ok/x")
+
+
+async def test_robots_401_disallow_all(redis):
+    f, _, _ = make(redis, robots("", 401))
+    assert not await f.allowed("https://example.com/a")
+
+
+async def test_cache_expiry_refetches(redis):
+    f, calls, _ = make(redis, robots(""), robots_ttl_s=10)
+    await f.allowed("https://example.com/a")
+    await redis.delete("robots:example.com")  # simulate TTL expiry
+    await f.allowed("https://example.com/a")
+    assert len([c for c in calls if c.endswith("robots.txt")]) == 2

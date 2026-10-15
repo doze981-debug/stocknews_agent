@@ -5,7 +5,7 @@ Decisions (the first two follow the task brief, which wins over RFC 9309 on 4xx)
     -> allow. A netguard refusal means the page URL is almost certainly unsafe too, and the
     page fetch is blocked by the same client, so allowing here is harmless.
   * 401/403 -> disallow everything (cached as a synthetic "Disallow: /" rule set).
-  * 5xx -> temporary disallow per RFC 9309 ("unavailable"), remembered briefly under a
+  * 5xx/429 -> temporary disallow per RFC 9309 ("unavailable"), remembered briefly under a
     separate key so a flapping host is not hammered.
 Rules are cached as raw text in Redis (`robots:{domain}`), capped at 512 KB.
 """
@@ -71,20 +71,28 @@ class PoliteFetcher:
             return cached.decode("utf-8", "replace") if isinstance(cached, bytes) else cached
         if await self._redis.exists(f"{key}:down"):
             return None
-        parts = urlsplit(url)
-        robots_url = f"{parts.scheme}://{parts.netloc}/robots.txt"
+        if await self._redis.exists(f"{key}:failed"):
+            return ""  # negative cache: failed fetch -> allow
+        # Scheme + hostname + non-default port only: never userinfo.
+        robots_url = f"{urlsplit(url).scheme}://{domain}/robots.txt"
         try:
             resp = await self._http.get(robots_url)
         except (httpx.HTTPError, UnsafeURLError):
-            return ""  # failed fetch -> allow (not cached: retry next time)
+            await self._redis.set(f"{key}:failed", "1", ex=SERVER_ERROR_TTL_S)
+            return ""  # failed fetch -> allow, remembered briefly
         status = resp.status_code
         if status in (401, 403):
             text = _DISALLOW_ALL
-        elif status >= 500:
+        elif status == 429 or status >= 500:
             await self._redis.set(f"{key}:down", "1", ex=SERVER_ERROR_TTL_S)
             return None
         elif status == 200:
-            text = resp.content[:MAX_ROBOTS_BYTES].decode("utf-8", "replace")
+            raw = resp.content
+            if len(raw) > MAX_ROBOTS_BYTES:
+                # Cut at the last newline so a rule is never split mid-line.
+                raw = raw[:MAX_ROBOTS_BYTES]
+                raw = raw[: raw.rfind(b"\n") + 1]
+            text = raw.decode("utf-8", "replace")
         else:
             text = ""  # other 4xx (and stray 3xx): no rules
         await self._redis.set(key, text, ex=self._ttl)
@@ -97,7 +105,8 @@ class PoliteFetcher:
             return False
         if not text:
             return True
-        return Protego.parse(text).can_fetch(url, self._ua)
+        token = self._ua.split("/")[0].split()[0] if self._ua.strip() else "*"
+        return Protego.parse(text).can_fetch(url, token)
 
     def _bucket(self, domain: str, rate: float) -> TokenBucket:
         k = (domain, rate)
@@ -109,6 +118,11 @@ class PoliteFetcher:
         return self._buckets[k]
 
     async def get(self, url: str, *, rate_per_min: float | None = None) -> httpx.Response:
+        """Fetch `url` politely.
+
+        Raises ProviderError if robots.txt disallows it, and TimeoutError if the per-domain
+        rate-limit wait would exceed the bucket timeout.
+        """
         if not await self.allowed(url):
             raise ProviderError("disallowed by robots.txt")
         rate = self._rate if rate_per_min is None else rate_per_min
