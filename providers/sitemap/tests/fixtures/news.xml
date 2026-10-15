@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+  <url>
+    <loc>https://news.example.com/2024/10/10/ecb-holds-rates</loc>
+    <lastmod>2024-10-09T00:00:00Z</lastmod>
+    <news:news>
+      <news:publication>
+        <news:name>Example Times</news:name>
+        <news:language>en</news:language>
+      </news:publication>
+      <news:publication_date>2024-10-10T09:30:00+02:00</news:publication_date>
+      <news:title>ECB holds rates steady</news:title>
+    </news:news>
+  </url>
+  <url>
+    <loc>https://news.example.com/2024/10/10/old-story</loc>
+    <news:news>
+      <news:publication><news:name>Example Times</news:name><news:language>en</news:language></news:publication>
+      <news:publication_date>2024-09-01T08:00:00Z</news:publication_date>
+      <news:title>Too old</news:title>
+    </news:news>
+  </url>
+  <url>
+    <loc>https://news.example.com/2024/10/10/naive-date</loc>
+    <news:news>
+      <news:publication><news:name>Example Times</news:name><news:language>en</news:language></news:publication>
+      <news:publication_date>2024-10-10</news:publication_date>
+      <news:title>Naive date is UTC</news:title>
+    </news:news>
+  </url>
+  <url>
+    <loc>javascript:alert(1)</loc>
+    <news:news><news:publication_date>2024-10-10T10:00:00Z</news:publication_date><news:title>Bad scheme</news:title></news:news>
+  </url>
+</urlset>

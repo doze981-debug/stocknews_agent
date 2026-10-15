@@ -18,6 +18,8 @@ COPY providers/finnhub/pyproject.toml providers/finnhub/pyproject.toml
 COPY providers/gdelt/pyproject.toml providers/gdelt/pyproject.toml
 COPY providers/rss/pyproject.toml providers/rss/pyproject.toml
 COPY providers/scholar/pyproject.toml providers/scholar/pyproject.toml
+COPY providers/scrape/pyproject.toml providers/scrape/pyproject.toml
+COPY providers/sitemap/pyproject.toml providers/sitemap/pyproject.toml
 COPY services/admin/pyproject.toml services/admin/pyproject.toml
 COPY services/api/pyproject.toml services/api/pyproject.toml
 COPY services/enricher/pyproject.toml services/enricher/pyproject.toml

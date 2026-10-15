@@ -1,0 +1,21 @@
+[project]
+name = "newsagent-provider-scrape"
+version = "0.1.0"
+description = "CSS-selector scrape source provider for the newsagent pipeline"
+requires-python = ">=3.12"
+dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "selectolax", "python-dateutil", "httpx", "redis", "structlog"]
+
+[project.entry-points."newsagent.providers"]
+scrape = "newsagent.providers.scrape:ScrapeProvider"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/newsagent"]
+
+[tool.uv.sources]
+newsagent-contracts = { workspace = true }
+newsagent-plugins = { workspace = true }
+newsagent-common = { workspace = true }

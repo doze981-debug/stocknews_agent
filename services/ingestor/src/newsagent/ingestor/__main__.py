@@ -1,6 +1,7 @@
 """Entry point: `python -m newsagent.ingestor`."""
 
 import asyncio
+import inspect
 import socket
 
 from newsagent.common.db.engine import create_engine
@@ -20,6 +21,15 @@ from sqlalchemy import text
 GROUP = "ingestor"
 
 
+def build_provider(cls, redis: Redis):
+    """Instantiate a provider; those that crawl politely (sitemap, scrape) declare a ``redis``
+    constructor parameter and get the process-wide Redis for robots.txt caching and the
+    per-domain rate limit (PoliteFetcher). The HTTP client is still passed per fetch."""
+    if "redis" in inspect.signature(cls).parameters:
+        return cls(redis=redis)
+    return cls()
+
+
 async def main() -> None:
     settings = get_settings()
     configure_logging("ingestor")
@@ -29,7 +39,7 @@ async def main() -> None:
     registry = registry_from_settings(engine, redis, settings)
     # One instance per provider for the whole process: per-instance rate gates (e.g. the
     # scholar provider's arXiv gate) only work if the instance is reused across jobs.
-    providers = {name: cls() for name, cls in load_providers().items()}
+    providers = {name: build_provider(cls, redis) for name, cls in load_providers().items()}
     http = make_http_client(settings)
     catalog_http = make_http_client(settings, allow_internal=True)
     ingestor = Ingestor(
