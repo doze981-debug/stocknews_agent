@@ -265,12 +265,11 @@ class EdgarProvider:
                     log.warning("edgar_cik_failed", cik=cik, error=str(e))
                     failures.append(e)
             if failures and len(failures) == len(ciks):
-                exc_type = (
-                    Disallowed
-                    if all(isinstance(f, Disallowed) for f in failures)
-                    else ProviderError
-                )
-                raise exc_type(f"edgar: all {len(ciks)} companies failed: {failures[0]}")
+                msg = f"edgar: all {len(ciks)} companies failed: {failures[0]}"
+                if all(isinstance(f, Disallowed) for f in failures):
+                    temporary = any(getattr(f, "temporary", False) for f in failures)
+                    raise Disallowed(msg, temporary=temporary)
+                raise ProviderError(msg)
         else:
             feed = params.get("feed_url", FIREHOSE_URL)
             if not isinstance(feed, str) or not feed.startswith("https://www.sec.gov/Archives/"):

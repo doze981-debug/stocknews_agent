@@ -258,3 +258,12 @@ async def test_sitemap_partial_lastmod_is_not_dated_today(redis):
     http = client({"https://a.example.org/s.xml": body})
     items = await provider(redis).fetch(topic(), {"url": "https://a.example.org/s.xml"}, http)
     assert [i.url for i in items] == ["https://a.example.org/x/full"]
+
+
+async def test_sitemap_index_all_children_forbidden_is_permanent_disallow(redis):
+    routes = {"https://www.example.org/index.xml": (FIX / "index.xml").read_bytes()}
+    http = client(routes, robots="User-agent: *\nDisallow: /sm/\n")
+    p = SitemapProvider(redis=redis, now=lambda: NOW, max_children=2, rate_per_min=60000)
+    with pytest.raises(Disallowed, match="all 2 child sitemaps failed") as exc:
+        await p.fetch(topic(), {"url": "https://www.example.org/index.xml"}, http)
+    assert exc.value.temporary is False

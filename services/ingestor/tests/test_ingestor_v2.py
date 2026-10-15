@@ -419,6 +419,40 @@ async def test_robots_disallow_recorded_as_error_with_reason(engine, conn, fredi
     assert await fredis.get("cb:fake:s1:fails") is None
 
 
+@pytest.mark.integration
+async def test_robots_refusal_disables_source_with_reason_and_notifies(engine, conn, fredis, http):
+    await tr.upsert_source(conn, _spec("s1"), "seed")
+    await conn.commit()
+    bus = FakeBus()
+    provider = FakeProvider(error=Disallowed("disallowed by robots.txt"))
+    ing = make(fredis, http, provider, _config("t1"), bus=bus, engine=engine)
+    await ing.handle_job(v2(["t1"]))
+    src = (await tr.get_sources(conn, ["s1"]))[0]
+    assert src.status == "disabled"
+    assert src.status_reason == "robots.txt disallows fetching this source"
+    (ev,) = bus.on(OPS)  # the existing transition path notifies the operators
+    assert (ev.source_id, ev.old_status, ev.new_status) == ("s1", "active", "disabled")
+    assert "robots" in ev.reason
+    await ing.handle_job(v2(["t1"]))  # already disabled: no second notification
+    assert len(bus.on(OPS)) == 1
+    # an admin re-enabling the source clears the automatic reason
+    async with engine.begin() as c:
+        src = await tr.update_source(c, "s1", status="active")
+    assert src.status == "active" and src.status_reason is None
+
+
+@pytest.mark.integration
+async def test_temporary_robots_unavailability_does_not_disable(engine, conn, fredis, http):
+    await tr.upsert_source(conn, _spec("s1"), "seed")
+    await conn.commit()
+    bus = FakeBus()
+    provider = FakeProvider(error=Disallowed("robots.txt temporarily unavailable", temporary=True))
+    ing = make(fredis, http, provider, _config("t1"), bus=bus, engine=engine)
+    await ing.handle_job(v2(["t1"]))
+    src = (await tr.get_sources(conn, ["s1"]))[0]
+    assert src.status == "active" and src.status_reason is None and bus.on(OPS) == []
+
+
 class FailingOpsBus(FakeBus):
     async def publish(self, stream: str, event) -> str:
         if stream == OPS:

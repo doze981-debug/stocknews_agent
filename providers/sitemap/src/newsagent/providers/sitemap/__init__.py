@@ -197,12 +197,11 @@ class SitemapProvider:
                 if child_root.tag == f"{SM_NS}urlset":  # nested indexes are not followed
                     items.extend(_entries(child_root))
             if failures and len(failures) == len(children):
-                exc_type = (
-                    Disallowed
-                    if all(isinstance(f, Disallowed) for f in failures)
-                    else ProviderError
-                )
-                raise exc_type(f"sitemap: all {len(children)} child sitemaps failed: {failures[0]}")
+                msg = f"sitemap: all {len(children)} child sitemaps failed: {failures[0]}"
+                if all(isinstance(f, Disallowed) for f in failures):
+                    temporary = any(getattr(f, "temporary", False) for f in failures)
+                    raise Disallowed(msg, temporary=temporary)
+                raise ProviderError(msg)
         elif root.tag == f"{SM_NS}urlset":
             items = _entries(root)
         else:

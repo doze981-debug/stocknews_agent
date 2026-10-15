@@ -98,15 +98,19 @@ class PoliteFetcher:
         await self._redis.set(key, text, ex=self._ttl)
         return text
 
-    async def allowed(self, url: str) -> bool:
+    async def _verdict(self, url: str) -> bool | None:
+        """True allowed, False forbidden by the rules, None temporarily unavailable (5xx/429)."""
         domain = domain_key(url)
         text = await self._load_robots(url, domain)
         if text is None:
-            return False
+            return None
         if not text:
             return True
         token = self._ua.split("/")[0].split()[0] if self._ua.strip() else "*"
         return Protego.parse(text).can_fetch(url, token)
+
+    async def allowed(self, url: str) -> bool:
+        return bool(await self._verdict(url))
 
     def _bucket(self, domain: str, rate: float) -> TokenBucket:
         # NOTE: the Redis key is per domain only, so callers using different rates for the same
@@ -126,7 +130,10 @@ class PoliteFetcher:
         Raises Disallowed (a ProviderError) if robots.txt disallows it, and TimeoutError if the per-domain
         rate-limit wait would exceed the bucket timeout.
         """
-        if not await self.allowed(url):
+        verdict = await self._verdict(url)
+        if verdict is None:
+            raise Disallowed("robots.txt temporarily unavailable", temporary=True)
+        if not verdict:
             raise Disallowed("disallowed by robots.txt")
         rate = self._rate if rate_per_min is None else rate_per_min
         await self._bucket(domain_key(url), rate).acquire()

@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 SEEN_TTL_S = 7 * 24 * 3600
 MAX_ERROR_CHARS = 500
 UNKNOWN_SOURCE = "unknown"  # metric label for source ids absent from the catalog
+ROBOTS_DISABLED_REASON = "robots.txt disallows fetching this source"
 REFRESH_ON_MISS_EVERY_S = 5.0  # at most one registry refresh per this many seconds on a miss
 
 _URL_QUERY_RE = re.compile(r"\?[^\s'\")>]*")  # query strings may carry API keys
@@ -173,7 +174,9 @@ class Ingestor:
             http = self._catalog_http if job.source_id is not None else self._http
             items = await provider.fetch(topic, job.params, http)
         except Disallowed as exc:
-            # robots.txt refusal: recorded as a source error, but not a breaker failure.
+            # robots.txt refusal: recorded as a source error, but not a breaker failure. A
+            # forbidden source is disabled with the reason (spec 5.5); a temporarily
+            # unavailable robots.txt (5xx/429) only counts as a failed fetch.
             PROVIDER_ERRORS.labels(job.provider).inc()
             log.warning(
                 "provider_fetch_disallowed",
@@ -181,8 +184,16 @@ class Ingestor:
                 topic_ids=valid,
                 source_id=job.source_id,
                 error=repr(exc),
+                temporary=exc.temporary,
             )
-            await self._record(job, started, "error", 0, f"robots: {exc}"[:MAX_ERROR_CHARS])
+            await self._record(
+                job,
+                started,
+                "error",
+                0,
+                f"robots: {exc}"[:MAX_ERROR_CHARS],
+                disable_reason=None if exc.temporary else ROBOTS_DISABLED_REASON,
+            )
             return
         except Exception as exc:  # noqa: BLE001 - next scheduled cycle retries (job acked)
             await breaker.record_failure()
@@ -205,7 +216,14 @@ class Ingestor:
         ARTICLES_FETCHED.labels(job.provider).inc(len(items))
 
     async def _record(
-        self, job: FetchJobV2, started: datetime, status: str, n_items: int, error: str | None
+        self,
+        job: FetchJobV2,
+        started: datetime,
+        status: str,
+        n_items: int,
+        error: str | None,
+        *,
+        disable_reason: str | None = None,
     ) -> None:
         """Source health bookkeeping (best effort: it never fails or retries the job).
 
@@ -231,7 +249,14 @@ class Ingestor:
                     return
                 label = job.source_id
                 transition = await topics_repo.record_source_fetch(
-                    conn, job.source_id, started, self._clock(), status, n_items, error
+                    conn,
+                    job.source_id,
+                    started,
+                    self._clock(),
+                    status,
+                    n_items,
+                    error,
+                    disable_reason=disable_reason,
                 )
                 degraded = (
                     await conn.execute(
@@ -245,6 +270,8 @@ class Ingestor:
                 old, new = transition
                 if new == "degraded":
                     log.warning("source_degraded", source_id=job.source_id, status=status)
+                elif new == "disabled":
+                    log.warning("source_disabled", source_id=job.source_id, reason=disable_reason)
                 await self._publish_health(job.source_id, old, new, error)
         except Exception:
             log.exception("source_fetch_record_failed", source_id=job.source_id)

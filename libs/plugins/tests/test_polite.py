@@ -47,8 +47,9 @@ async def test_robots_disallow(redis):
     f, _, _ = make(redis, robots("User-agent: *\nDisallow: /private/\n"))
     assert await f.allowed("https://Example.com/news/a")
     assert not await f.allowed("https://example.com/private/x")
-    with pytest.raises(Disallowed, match="disallowed by robots.txt"):
+    with pytest.raises(Disallowed, match="disallowed by robots.txt") as exc:
         await f.get("https://example.com/private/x")
+    assert exc.value.temporary is False
 
 
 async def test_robots_matches_user_agent(redis):
@@ -194,3 +195,11 @@ async def test_cache_expiry_refetches(redis):
     await redis.delete("robots:example.com")  # simulate TTL expiry
     await f.allowed("https://example.com/a")
     assert len([c for c in calls if c.endswith("robots.txt")]) == 2
+
+
+@pytest.mark.parametrize("status", [503, 429])
+async def test_robots_unavailable_raises_temporary_disallow(redis, status):
+    f, _, _ = make(redis, robots("", status))
+    with pytest.raises(Disallowed) as exc:
+        await f.get("https://example.com/a")
+    assert exc.value.temporary is True
