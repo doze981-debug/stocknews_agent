@@ -729,21 +729,23 @@
   status: active
   verified: '2026-10-14'
 - id: sec-edgar-current-filings
-  name: SEC EDGAR current filings (8-K, 10-Q, 10-K)
+  name: SEC EDGAR filings (8-K, 10-Q, 10-K)
   domain: sec.gov
   family: filing
   authority: official
   access: api
   provider: edgar
   config:
-    url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&output=atom
+    url: https://www.sec.gov/Archives/edgar/xbrlrss.all.xml
     forms:
     - 8-K
     - 10-Q
     - 10-K
-    note: Atom feed, one request per form type; sends SEC_USER_AGENT. Kept disabled - the feed could
-      not be verified (www.sec.gov robots.txt refuses automated fetchers); enable after checking
-      from the deployment host.
+    max_age_h: 72
+    note: Without ciks/tickers the XBRL RSS firehose above is read (robots.txt allows /Archives/edgar/xbrlrss.all.xml);
+      with ciks/tickers each CIK is read from data.sec.gov/submissions. The /cgi-bin Atom feed is
+      robots-disallowed and not used. Sends SEC_USER_AGENT. Kept disabled until confirmed from the
+      deployment host (the feed fetched once via WebFetch on 2026-10-15, size/format at scale unconfirmed).
   languages:
   - en
   tags:
@@ -762,8 +764,9 @@
   provider: eurlex
   config:
     feeds:
+    # UNVERIFIED feed URL — confirm before enabling
     - https://eur-lex.europa.eu/EN/display-feed.html?rssId=162
-    note: Candidate official EUR-Lex RSS feed. Kept disabled - not verified (fetch refused), confirm
+    note: UNVERIFIED feed URL - confirm before enabling. Candidate official EUR-Lex RSS feed. Kept disabled - not verified (fetch refused), confirm
       the feed URL and format before enabling.
   languages:
   - en

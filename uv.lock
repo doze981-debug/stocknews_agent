@@ -1953,7 +1953,7 @@ name = "newsagent-provider-edgar"
 version = "0.1.0"
 source = { editable = "providers/edgar" }
 dependencies = [
-    { name = "feedparser" },
+    { name = "defusedxml" },
     { name = "httpx" },
     { name = "newsagent-common" },
     { name = "newsagent-contracts" },
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "feedparser" },
+    { name = "defusedxml" },
     { name = "httpx" },
     { name = "newsagent-common", editable = "libs/common" },
     { name = "newsagent-contracts", editable = "libs/contracts" },

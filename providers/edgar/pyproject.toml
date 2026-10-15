@@ -3,7 +3,7 @@ name = "newsagent-provider-edgar"
 version = "0.1.0"
 description = "edgar edgarly search provider (arxiv, openalex, crossref) for the newsagent pipeline"
 requires-python = ">=3.12"
-dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "feedparser", "httpx", "structlog", "redis"]
+dependencies = ["newsagent-contracts", "newsagent-plugins", "newsagent-common", "defusedxml", "httpx", "structlog", "redis"]
 
 [project.entry-points."newsagent.providers"]
 edgar = "newsagent.providers.edgar:EdgarProvider"

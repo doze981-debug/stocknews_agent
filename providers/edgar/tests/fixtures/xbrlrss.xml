@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="windows-1252"?>
+<rss version="2.0" xmlns:edgar="http://www.sec.gov/Archives/edgar">
+<channel><title>SEC XBRL filings</title>
+<item>
+<title>Apple Inc. (0000320193) (Filer)</title>
+<link>https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/0000320193-24-000123-index.htm</link>
+<description>10-Q</description>
+<pubDate>Thu, 10 Oct 2024 16:05:12 EDT</pubDate>
+<edgar:xbrlFiling><edgar:companyName>Apple Inc.</edgar:companyName><edgar:formType>10-Q</edgar:formType><edgar:cikNumber>0000320193</edgar:cikNumber><edgar:accessionNumber>0000320193-24-000123</edgar:accessionNumber></edgar:xbrlFiling>
+</item>
+<item>
+<title>Foo Corp (0000111111) (Filer)</title>
+<link>https://www.sec.gov/Archives/edgar/data/111111/000011111124000009/0000111111-24-000009-index.htm</link>
+<pubDate>Thu, 10 Oct 2024 10:00:00 EDT</pubDate>
+<edgar:xbrlFiling><edgar:companyName>Foo Corp</edgar:companyName><edgar:formType>8-K/A</edgar:formType><edgar:cikNumber>0000111111</edgar:cikNumber><edgar:accessionNumber>0000111111-24-000009</edgar:accessionNumber></edgar:xbrlFiling>
+</item>
+<item>
+<title>Old Corp (0000222222) (Filer)</title>
+<link>https://www.sec.gov/Archives/edgar/data/222222/000022222224000001/0000222222-24-000001-index.htm</link>
+<pubDate>Mon, 01 Jan 2024 10:00:00 EST</pubDate>
+<edgar:xbrlFiling><edgar:companyName>Old Corp</edgar:companyName><edgar:formType>10-K</edgar:formType><edgar:cikNumber>0000222222</edgar:cikNumber><edgar:accessionNumber>0000222222-24-000001</edgar:accessionNumber></edgar:xbrlFiling>
+</item>
+</channel></rss>
