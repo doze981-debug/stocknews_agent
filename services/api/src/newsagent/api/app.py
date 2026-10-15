@@ -1,4 +1,5 @@
-"""FastAPI application: article queries, DLQ inspection/replay and manual job triggers."""
+"""FastAPI application: article queries, DLQ inspection/replay, manual job triggers and the
+authenticated topic-management API `/v1` (spec 7)."""
 
 import json
 import re
@@ -10,8 +11,12 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
+from newsagent.api.v1 import build_v1_router, slugify
+from newsagent.common.auth import hash_key
 from newsagent.common.db import repository
+from newsagent.common.db import topics_repo as tr
 from newsagent.common.db.repository import ArticleView
+from newsagent.common.db.topics_repo import UserRow
 from newsagent.common.logging import bound_context
 from newsagent.common.metrics import DLQ_DEPTH
 from newsagent.common.settings import Settings, utcnow
@@ -24,6 +29,8 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 log = structlog.get_logger()
+
+__all__ = ["check_startup", "create_app", "slugify"]
 
 
 _ID_RE = re.compile(r"^\d+-\d+$")
@@ -59,28 +66,72 @@ def _decode_dlq(entry_id: Any, fields: dict) -> dict[str, Any]:
     }
 
 
+async def check_startup(settings: Settings, engine) -> None:
+    """Refuse to start in prod when misconfigured (spec 7.1, extended phase-1 rule):
+    FEEDBACK_SECRET missing or shorter than 32 characters, or no user and no ADMIN_API_KEY."""
+    problems = settings.validate_prod()
+    if settings.env == "prod" and not settings.admin_api_key.strip():
+        async with engine.connect() as conn:
+            if await tr.count_users(conn) == 0:
+                problems.append("ENV=prod requires at least one user or ADMIN_API_KEY")
+    if problems:
+        raise RuntimeError("; ".join(problems))
+
+
 def create_app(
     settings: Settings,
     engine,
     bus: EventBus,
     redis,
     config_loader: Callable[[], TopicsConfig],
+    clock: Callable[[], datetime] = utcnow,
 ) -> FastAPI:
-    api_key = settings.api_key.strip()
-    if settings.env == "prod" and not api_key:
-        raise RuntimeError("API_KEY must be set when ENV=prod")
+    """`config_loader` returns the live topic config (the TopicRegistry snapshot in production).
 
-    auth_enabled = bool(api_key)
-    if auth_enabled:  # interactive docs and the schema would otherwise be public
-        app = FastAPI(title="newsagent api", docs_url=None, redoc_url=None, openapi_url=None)
-    else:
+    The DB-dependent part of the prod start rules lives in `check_startup` (async).
+    """
+    problems = settings.validate_prod()
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    api_key = settings.api_key.strip()  # phase-1 key: alias of the admin user
+
+    # Phase-1 behaviour kept for local development: no legacy key in dev -> admin routes open.
+    open_admin_routes = settings.env == "dev" and not api_key
+    if open_admin_routes:
         app = FastAPI(title="newsagent api")
+    else:  # interactive docs and the schema would otherwise be public
+        app = FastAPI(title="newsagent api", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def _is_legacy(key: str) -> bool:
+        return bool(api_key) and secrets.compare_digest(key.encode(), api_key.encode())
+
+    async def _user_for(key: str) -> UserRow | None:
+        async with engine.connect() as conn:
+            if _is_legacy(key):
+                return await tr.get_admin_user(conn)
+            return await tr.get_user_by_key_hash(conn, hash_key(key))
+
+    async def current_user(x_api_key: str | None = Header(default=None)) -> UserRow:
+        """User owning the `X-API-Key` (sha256 lookup of a non-revoked key); 401 otherwise."""
+        user = await _user_for(x_api_key) if x_api_key else None
+        if user is None:
+            raise HTTPException(status_code=401, detail="invalid api key")
+        return user
 
     async def require_key(x_api_key: str | None = Header(default=None)) -> None:
-        if not auth_enabled:
+        """Phase-1 routes: the legacy key or an admin user's key (403 for other users)."""
+        if open_admin_routes:
             return
-        if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
+        if x_api_key is None:
             raise HTTPException(status_code=401, detail="invalid api key")
+        if _is_legacy(x_api_key):
+            return
+        async with engine.connect() as conn:
+            user = await tr.get_user_by_key_hash(conn, hash_key(x_api_key))
+        if user is None:
+            raise HTTPException(status_code=401, detail="invalid api key")
+        if user.role != "admin":
+            raise HTTPException(status_code=403, detail="admin only")
 
     def load_config() -> TopicsConfig:
         try:
@@ -223,7 +274,7 @@ def create_app(
                 topic_id=topic.id,
                 provider=provider,
                 params=dict(topic.providers[provider]),
-                requested_at=utcnow(),
+                requested_at=clock(),
             )
             with bound_context(trace_id=job.job_id):
                 await bus.publish(streams.JOBS, job)
@@ -231,4 +282,5 @@ def create_app(
         return {"job_ids": job_ids}
 
     app.include_router(api)
+    app.include_router(build_v1_router(settings, engine, bus, redis, current_user, clock))
     return app

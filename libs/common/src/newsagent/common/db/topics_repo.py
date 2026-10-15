@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 
 from newsagent.common.db.schema import (
     api_keys,
+    article_topics,
+    articles,
     feedback,
     report_items,
     reports,
@@ -26,7 +28,7 @@ from newsagent.common.settings import utcnow
 from newsagent.contracts.events import UtcDatetime
 from newsagent.contracts.topics import SourceSpec, TopicProfile
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -172,6 +174,58 @@ async def list_channels(conn: AsyncConnection, user_id: UUID) -> list[tuple[str,
     return [(k, a) for k, a in (await conn.execute(stmt)).all()]
 
 
+async def get_admin_user(conn: AsyncConnection) -> UserRow | None:
+    """The oldest admin user (target of the phase-1 `API_KEY` alias)."""
+    stmt = (
+        select(*users.c)
+        .where(users.c.role == "admin")
+        .order_by(users.c.created_at, users.c.id)
+        .limit(1)
+    )
+    row = (await conn.execute(stmt)).mappings().first()
+    return UserRow.model_validate(dict(row)) if row else None
+
+
+async def lock_user(conn: AsyncConnection, user_id: UUID) -> UserRow | None:
+    """`get_user` with a row lock: serialises per-user limit checks until the tx ends."""
+    stmt = select(*users.c).where(users.c.id == user_id).with_for_update()
+    row = (await conn.execute(stmt)).mappings().first()
+    return UserRow.model_validate(dict(row)) if row else None
+
+
+async def add_channel_if_absent(
+    conn: AsyncConnection, user_id: UUID, kind: str, address: str, verified: bool
+) -> bool:
+    """Insert a channel unless it exists (never downgrades `verified`). True if inserted."""
+    stmt = (
+        pg_insert(user_channels)
+        .values(user_id=user_id, kind=kind, address=address, verified=verified)
+        .on_conflict_do_nothing(index_elements=["user_id", "kind", "address"])
+        .returning(user_channels.c.user_id)
+    )
+    return (await conn.execute(stmt)).first() is not None
+
+
+async def get_channels(conn: AsyncConnection, user_id: UUID) -> list[dict[str, Any]]:
+    stmt = (
+        select(user_channels.c.kind, user_channels.c.address, user_channels.c.verified)
+        .where(user_channels.c.user_id == user_id)
+        .order_by(user_channels.c.kind, user_channels.c.address)
+    )
+    return [dict(r) for r in (await conn.execute(stmt)).mappings()]
+
+
+async def delete_channel(conn: AsyncConnection, user_id: UUID, kind: str, address: str) -> bool:
+    result = await conn.execute(
+        delete(user_channels).where(
+            user_channels.c.user_id == user_id,
+            user_channels.c.kind == kind,
+            user_channels.c.address == address,
+        )
+    )
+    return result.rowcount > 0
+
+
 async def count_users(conn: AsyncConnection) -> int:
     return int((await conn.execute(select(func.count()).select_from(users))).scalar_one())
 
@@ -221,6 +275,15 @@ async def list_topics(
     if statuses is not None:
         stmt = stmt.where(topics.c.status.in_(sorted(statuses)))
     return [TopicRow.model_validate(dict(r)) for r in (await conn.execute(stmt)).mappings()]
+
+
+async def count_topics(conn: AsyncConnection, *, owner_id: UUID, statuses: set[str]) -> int:
+    stmt = (
+        select(func.count())
+        .select_from(topics)
+        .where(topics.c.owner_id == owner_id, topics.c.status.in_(sorted(statuses)))
+    )
+    return int((await conn.execute(stmt)).scalar_one())
 
 
 _IMMUTABLE_TOPIC_FIELDS = frozenset({"id", "owner_id", "created_at"})
@@ -371,6 +434,48 @@ async def list_sources(conn: AsyncConnection, status: set[str] | None = None) ->
     return [SourceRow.model_validate(dict(r)) for r in (await conn.execute(stmt)).mappings()]
 
 
+_UPDATABLE_SOURCE_FIELDS = frozenset(
+    {"name", "status", "min_interval_s", "config", "languages", "tags", "authority", "family"}
+)
+
+
+async def update_source(conn: AsyncConnection, source_id: str, **fields: Any) -> SourceRow | None:
+    """Update catalog fields of a source (admin). None if the source does not exist.
+
+    Re-enabling a source (`status='active'`) also resets its failure counter.
+    """
+    bad = set(fields) - _UPDATABLE_SOURCE_FIELDS
+    if bad:
+        raise ValueError(f"cannot update source fields: {sorted(bad)}")
+    if fields.get("status") == "active":
+        fields["consecutive_failures"] = 0
+    stmt = update(sources).where(sources.c.id == source_id).returning(*sources.c)
+    if fields:
+        stmt = stmt.values(**fields)
+    else:
+        stmt = stmt.values(id=sources.c.id)
+    row = (await conn.execute(stmt)).mappings().first()
+    return SourceRow.model_validate(dict(row)) if row else None
+
+
+async def list_source_fetches(
+    conn: AsyncConnection, source_id: str, limit: int = 10
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(
+            source_fetches.c.started_at,
+            source_fetches.c.finished_at,
+            source_fetches.c.status,
+            source_fetches.c.n_items,
+            source_fetches.c.error,
+        )
+        .where(source_fetches.c.source_id == source_id)
+        .order_by(source_fetches.c.started_at.desc())
+        .limit(limit)
+    )
+    return [dict(r) for r in (await conn.execute(stmt)).mappings()]
+
+
 def _require_aware(name: str, value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name}: naive datetime not allowed (timezone-aware UTC required)")
@@ -504,6 +609,55 @@ async def list_reports(conn: AsyncConnection, topic_id: str, limit: int) -> list
         .limit(limit)
     )
     return [ReportRow.model_validate(dict(r)) for r in (await conn.execute(stmt)).mappings()]
+
+
+async def get_report(
+    conn: AsyncConnection, report_id: UUID, *, owner_id: UUID | None
+) -> ReportRow | None:
+    """Report by id; `owner_id=None` means no owner filter (admin). Keyword-only on purpose."""
+    stmt = select(*reports.c).where(reports.c.id == report_id)
+    if owner_id is not None:
+        stmt = stmt.where(reports.c.owner_id == owner_id)
+    row = (await conn.execute(stmt)).mappings().first()
+    return ReportRow.model_validate(dict(row)) if row else None
+
+
+async def list_report_items(conn: AsyncConnection, report_id: UUID) -> list[dict[str, Any]]:
+    """Items of a report in rank order, with the article url/title when still present."""
+    stmt = (
+        select(
+            report_items.c.rank,
+            report_items.c.article_id,
+            report_items.c.score,
+            report_items.c.section,
+            articles.c.url,
+            articles.c.title,
+        )
+        .select_from(
+            report_items.outerjoin(articles, articles.c.article_id == report_items.c.article_id)
+        )
+        .where(report_items.c.report_id == report_id)
+        .order_by(report_items.c.rank)
+    )
+    return [dict(r) for r in (await conn.execute(stmt)).mappings()]
+
+
+async def article_linked(conn: AsyncConnection, topic_id: str, article_id: str) -> bool:
+    stmt = select(article_topics.c.article_id).where(
+        article_topics.c.topic_id == topic_id, article_topics.c.article_id == article_id
+    )
+    return (await conn.execute(stmt)).first() is not None
+
+
+async def feedback_counts(conn: AsyncConnection, topic_id: str) -> dict[str, int]:
+    """Votes on a topic: `{"up": n, "down": n}`."""
+    stmt = (
+        select(feedback.c.vote, func.count())
+        .where(feedback.c.topic_id == topic_id)
+        .group_by(feedback.c.vote)
+    )
+    counts = {int(v): int(n) for v, n in (await conn.execute(stmt)).all()}
+    return {"up": counts.get(1, 0), "down": counts.get(-1, 0)}
 
 
 async def upsert_feedback(

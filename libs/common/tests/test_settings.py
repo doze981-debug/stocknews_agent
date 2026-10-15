@@ -68,3 +68,6 @@ def test_validate_prod():
     problems = Settings(env="prod").validate_prod()
     assert any("FEEDBACK_SECRET" in p for p in problems)
     assert Settings(env="prod", feedback_secret="x" * 32).validate_prod() == []
+    short = Settings(env="prod", feedback_secret="x" * 31).validate_prod()
+    assert any("32" in p for p in short)
+    assert Settings(env="dev", feedback_secret="short").validate_prod() == []

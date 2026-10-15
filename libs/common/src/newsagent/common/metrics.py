@@ -63,3 +63,8 @@ REPORT_ITEMS = Histogram(
     "Items per persisted topic report",
     buckets=(0, 1, 3, 5, 10, 15, 20, 25),
 )
+FEEDBACK_TOTAL = Counter(
+    "feedback",
+    "Votes recorded through the API and signed email links",
+    ["vote"],  # up, down
+)

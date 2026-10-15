@@ -59,9 +59,14 @@ async def http(engine, bus, redis, cfg):
         yield c
 
 
-def test_prod_without_key_fails_startup(engine, bus, redis, cfg):
-    with pytest.raises(RuntimeError):
-        make_app(engine, bus, redis, cfg, api_key="", env="prod")
+def test_prod_startup_rules(engine, bus, redis, cfg):
+    # Extended rule (spec 7.1): the legacy key is optional in prod (users authenticate with
+    # their own keys); FEEDBACK_SECRET is required. The user check lives in check_startup.
+    with pytest.raises(RuntimeError, match="FEEDBACK_SECRET"):
+        make_app(engine, bus, redis, cfg, api_key="secret", env="prod")
+    create_app(
+        Settings(api_key="", env="prod", feedback_secret="s" * 32), engine, bus, redis, lambda: cfg
+    )
 
 
 async def test_401_without_key(http):
@@ -316,5 +321,58 @@ async def test_whitespace_key_is_stripped(engine, bus, redis, cfg):
     app = make_app(engine, bus, redis, cfg, api_key=" secret ")
     async with client(app) as c:
         assert (await c.get("/articles", headers=KEY)).status_code == 200
-    with pytest.raises(RuntimeError):
-        make_app(engine, bus, redis, cfg, api_key="  ", env="prod")
+    app = create_app(
+        Settings(api_key="  ", env="prod", feedback_secret="s" * 32),
+        engine,
+        bus,
+        redis,
+        lambda: cfg,
+    )
+    async with client(app) as c:  # a blank legacy key is no key: admin routes stay closed
+        assert (await c.get("/articles")).status_code == 401
+        assert (await c.get("/articles", headers={"X-API-Key": "  "})).status_code == 401
+
+
+async def test_jobs_use_registry_config(engine, bus, redis, conn):
+    """Production wiring: the topic config comes from the DB-backed TopicRegistry."""
+    from newsagent.common.db import topics_repo as tr
+    from newsagent.common.registry import TopicRegistry
+    from newsagent.contracts.topics import TopicProfile
+
+    await conn.commit()
+    user = await tr.create_user(conn, "a@x.io")
+    await tr.insert_topic(
+        conn,
+        tr.TopicRow(
+            id="db-topic",
+            owner_id=user.id,
+            subject="s",
+            status="active",
+            report_every="1d",
+            fetch_every_s=3600,
+            created_at=T,
+            updated_at=T,
+        ),
+    )
+    p = TopicProfile(
+        description="d",
+        languages=["en"],
+        queries={"en": ["q1", "q2", "q3"]},
+        keywords_must_any=["alpha", "beta", "gamma", "delta", "omega"],
+        search_providers=["gdelt"],
+    )
+    v = await tr.insert_profile(conn, "db-topic", p, "d", None, "user", {})
+    await tr.activate_profile(conn, "db-topic", v, [])
+    await conn.commit()
+    registry = TopicRegistry(engine, redis, provider_limits={})
+    await registry.refresh()
+    app = create_app(Settings(api_key="secret"), engine, bus, redis, registry.current)
+    async with client(app) as c:
+        r = await c.post("/jobs", headers=KEY, json={"topic_id": "db-topic"})
+        assert r.status_code == 202 and len(r.json()["job_ids"]) == 1
+        r = await c.get("/articles", headers=KEY, params={"tenant": str(user.id)})
+        assert r.status_code == 200
+    jobs = [json.loads(f["data"]) for _, f in await redis.xrange(streams.JOBS)]
+    assert [(j["topic_id"], j["provider"]) for j in jobs] == [("db-topic", "gdelt")]
+    await conn.execute(text("TRUNCATE users, topics, topic_profiles, topic_sources"))
+    await conn.commit()

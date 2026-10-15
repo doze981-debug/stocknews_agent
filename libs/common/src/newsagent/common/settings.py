@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MIN_FEEDBACK_SECRET_LEN = 32
+
 
 def utcnow() -> datetime:
     """Default clock for all services (timezone-aware UTC)."""
@@ -56,8 +58,15 @@ class Settings(BaseSettings):
     def validate_prod(self) -> list[str]:
         """Configuration problems that must stop the API from starting when ENV=prod."""
         problems: list[str] = []
-        if self.env == "prod" and not self.feedback_secret:
+        if self.env != "prod":
+            return problems
+        if not self.feedback_secret:
             problems.append("FEEDBACK_SECRET must be set when ENV=prod")
+        elif len(self.feedback_secret) < MIN_FEEDBACK_SECRET_LEN:
+            problems.append(
+                f"FEEDBACK_SECRET must be at least {MIN_FEEDBACK_SECRET_LEN} characters "
+                "when ENV=prod"
+            )
         return problems
 
 
