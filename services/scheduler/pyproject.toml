@@ -1,14 +1,14 @@
 [project]
 name = "newsagent-scheduler"
 version = "0.1.0"
-description = "Leader-locked cron scheduler that publishes fetch jobs"
+description = "Leader-locked DB-driven scheduler for fetch jobs and report requests"
 requires-python = ">=3.12"
 dependencies = [
     "newsagent-contracts",
     "newsagent-plugins",
     "newsagent-common",
-    "apscheduler>=3.10,<4",
     "redis",
+    "sqlalchemy[asyncio]",
     "structlog",
 ]
 

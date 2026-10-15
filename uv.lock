@@ -2018,21 +2018,21 @@ name = "newsagent-scheduler"
 version = "0.1.0"
 source = { editable = "services/scheduler" }
 dependencies = [
-    { name = "apscheduler" },
     { name = "newsagent-common" },
     { name = "newsagent-contracts" },
     { name = "newsagent-plugins" },
     { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "apscheduler", specifier = ">=3.10,<4" },
     { name = "newsagent-common", editable = "libs/common" },
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "structlog" },
 ]
 

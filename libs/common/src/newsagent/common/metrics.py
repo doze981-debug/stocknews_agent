@@ -36,3 +36,13 @@ PROFILER_DURATION_S = Histogram(
     "Seconds to handle one profile request (LLM + validation + dry-run + activation)",
     buckets=(1, 5, 10, 20, 30, 45, 60, 90, 120, 180),
 )
+SCHEDULER_JOBS = Counter(
+    "scheduler_jobs",
+    "Jobs published by the DB-driven scheduler",
+    ["kind"],  # source, query, report
+)
+SCHEDULER_TICK_ERRORS = Counter(
+    "scheduler_tick_errors",
+    "Scheduler tick steps that failed (rolled back, retried on the next tick)",
+    ["kind"],
+)

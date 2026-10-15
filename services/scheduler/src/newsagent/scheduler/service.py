@@ -1,23 +1,41 @@
-"""Leader-locked cron scheduler: publishes one FetchJob per (topic, provider) on schedule."""
+"""DB-driven scheduler: per-source fetch jobs, per-topic query jobs and report requests.
+
+Delivery semantics (at-least-once, never lose): in every step the due rows are selected with
+`FOR UPDATE SKIP LOCKED`, `next_*` is advanced, the jobs are published to the bus and only then
+the transaction commits. A publish failure rolls the whole step back, so the rows stay due and are
+retried on the next tick (jobs already published are re-sent: a duplicate). A crash between the
+publish and the commit has the same effect. Duplicates are harmless downstream: fetches dedup on
+`seen:{article_id}` and the reporter is idempotent on `unique(topic_id, window_end)`. The opposite
+order (commit, then publish) could silently lose a report request, which is worse.
+"""
 
 import asyncio
+import random
 import uuid
-from pathlib import Path
+from collections import defaultdict
+from collections.abc import Callable
+from datetime import datetime, timedelta
 
 import structlog
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
+from newsagent.common.db.schema import sources, topic_profiles, topic_sources, topics
 from newsagent.common.logging import bound_context
+from newsagent.common.metrics import SCHEDULER_JOBS, SCHEDULER_TICK_ERRORS
+from newsagent.common.registry import provider_map
 from newsagent.common.settings import utcnow
+from newsagent.contracts import streams
 from newsagent.contracts.bus import EventBus
-from newsagent.contracts.config import TopicsConfig, load_topics
-from newsagent.contracts.events import FetchJob
-from newsagent.contracts.streams import JOBS
+from newsagent.contracts.events import FetchJobV2, ReportRequest
+from newsagent.contracts.topics import TopicProfile, next_report_after, parse_report_every
 from redis.asyncio import Redis
+from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 log = structlog.get_logger()
 
 RENEW_INTERVAL_S = 10
+DEGRADED_FACTOR = 4
+JITTER = (0.9, 1.1)
+CATCHUP_MAX_STEPS = 10_000
 
 # Renew if we own the key, otherwise try to take it (atomic).
 _ACQUIRE_OR_RENEW = """
@@ -63,23 +81,41 @@ class LeaderLock:
         await self._redis.eval(_RELEASE, 1, self.key, self.instance_id)
 
 
-class Scheduler:
+def _next_report_slot(report_every: str, tz: str, scheduled: datetime, now: datetime) -> datetime:
+    """First occurrence of the schedule strictly after `now`, walking on from `scheduled`."""
+    schedule = parse_report_every(report_every)
+    if schedule.kind == "interval":
+        assert schedule.period_s is not None
+        step = timedelta(seconds=schedule.period_s)
+        missed = (now - scheduled) // step + 1
+        return scheduled + step * max(1, missed)
+    nxt = next_report_after(schedule, tz, scheduled)
+    for _ in range(CATCHUP_MAX_STEPS):
+        if nxt > now:
+            return nxt
+        nxt = next_report_after(schedule, tz, nxt)
+    return next_report_after(schedule, tz, now)
+
+
+class DbScheduler:
     def __init__(
-        self, bus: EventBus, lock: LeaderLock, topics_path: Path, known_providers: set[str]
+        self,
+        engine: AsyncEngine,
+        bus: EventBus,
+        lock: LeaderLock,
+        clock: Callable[[], datetime] = utcnow,
+        batch: int = 200,
+        rng: random.Random | None = None,
     ) -> None:
+        self.engine = engine
         self.bus = bus
         self.lock = lock
-        self.topics_path = Path(topics_path)
-        self.known_providers = known_providers
+        self.clock = clock
+        self.batch = batch
+        self.rng = rng or random.Random()
         self.is_leader = False
-        self.scheduler: AsyncIOScheduler | None = None
-        # An invalid initial config must stop the service from starting.
-        self.config: TopicsConfig = load_topics(self.topics_path, known_providers)
 
-    def build_jobs(self, config: TopicsConfig) -> list[tuple[str, str, str]]:
-        return sorted(
-            (t.id, provider, t.schedule) for t in config.topics for provider in t.providers
-        )
+    # ------------------------------------------------------------------ leadership
 
     async def renew_leadership(self) -> bool:
         self.is_leader = await self.lock.acquire_or_renew()
@@ -101,60 +137,184 @@ class Scheduler:
             except TimeoutError:
                 pass
 
-    async def emit(self, topic_id: str, provider: str) -> None:
-        if not self.is_leader:
-            return
-        try:
-            topic = self.config.topic(topic_id)
-        except Exception:  # noqa: BLE001 - topic removed from config since scheduling
-            topic = None
-        if topic is None or provider not in topic.providers:
-            log.warning("emit_skipped_unknown_job", topic_id=topic_id, provider=provider)
-            return
-        job = FetchJob(
-            job_id=uuid.uuid4().hex,
-            topic_id=topic_id,
-            provider=provider,
-            params=dict(topic.providers[provider]),
-            requested_at=utcnow(),
+    # ------------------------------------------------------------------ loop
+
+    async def run(self, stop: asyncio.Event, every_s: float = 30) -> None:
+        while not stop.is_set():
+            if self.is_leader:
+                try:
+                    counts = await self.tick()
+                    if any(counts.values()):
+                        log.info("scheduler_tick", **counts)
+                except Exception:
+                    log.exception("scheduler_tick_failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=every_s)
+            except TimeoutError:
+                pass
+
+    async def tick(self) -> dict[str, int]:
+        steps = (
+            ("source_jobs", "source", self._source_jobs),
+            ("query_jobs", "query", self._query_jobs),
+            ("reports", "report", self._reports),
         )
-        with bound_context(trace_id=job.job_id):
-            await self.bus.publish(JOBS, job)
-        log.info("job_published", topic_id=topic_id, provider=provider, job_id=job.job_id)
+        counts: dict[str, int] = {}
+        for name, kind, step in steps:
+            try:
+                async with self.engine.begin() as conn:
+                    counts[name] = await step(conn, self.clock())
+            except Exception:
+                # Rolled back: the rows stay due and are retried; other steps still run.
+                counts[name] = 0
+                SCHEDULER_TICK_ERRORS.labels(kind=kind).inc()
+                log.exception("scheduler_step_failed", step=name)
+            else:
+                SCHEDULER_JOBS.labels(kind=kind).inc(counts[name])
+        return counts
 
-    def _schedule_all(self) -> None:
-        assert self.scheduler is not None
-        self.scheduler.remove_all_jobs()
-        for topic_id, provider, cron in self.build_jobs(self.config):
-            self.scheduler.add_job(
-                self.emit,
-                CronTrigger.from_crontab(cron, timezone="UTC"),
-                args=[topic_id, provider],
-                id=f"{topic_id}:{provider}",
-                replace_existing=True,
-                coalesce=True,
-                max_instances=1,
-                misfire_grace_time=60,
+    def _jitter(self, seconds: float) -> timedelta:
+        return timedelta(seconds=seconds * self.rng.uniform(*JITTER))
+
+    async def _publish(self, stream: str, event: FetchJobV2 | ReportRequest, trace: str) -> None:
+        with bound_context(trace_id=trace):
+            await self.bus.publish(stream, event)
+
+    # ------------------------------------------------------------------ step 1: sources
+
+    async def _source_jobs(self, conn: AsyncConnection, now: datetime) -> int:
+        subscribed = and_(
+            topics.c.id == topic_sources.c.topic_id,
+            topics.c.active_profile_version == topic_sources.c.profile_version,
+            topics.c.status == "active",
+        )
+        has_subscriber = exists().where(topic_sources.c.source_id == sources.c.id, subscribed)
+        due = (
+            select(
+                sources.c.id,
+                sources.c.provider,
+                sources.c.config,
+                sources.c.status,
+                sources.c.min_interval_s,
             )
+            .where(
+                sources.c.status.in_(("active", "degraded")),
+                # A never-fetched source (NULL) is due immediately.
+                or_(sources.c.next_fetch_at.is_(None), sources.c.next_fetch_at <= now),
+                has_subscriber,
+            )
+            .order_by(sources.c.next_fetch_at.asc().nulls_first(), sources.c.id)
+            .limit(self.batch)
+            .with_for_update(of=sources, skip_locked=True)
+        )
+        rows = (await conn.execute(due)).mappings().all()
+        if not rows:
+            return 0
+        subs: dict[str, list[tuple[str, int]]] = defaultdict(list)
+        sub_rows = await conn.execute(
+            select(topic_sources.c.source_id, topics.c.id, topics.c.fetch_every_s)
+            .select_from(topic_sources.join(topics, subscribed))
+            .where(topic_sources.c.source_id.in_([r["id"] for r in rows]))
+            .order_by(topics.c.id)
+        )
+        for source_id, topic_id, fetch_every in sub_rows:
+            subs[source_id].append((topic_id, fetch_every))
 
-    def reload(self) -> bool:
-        try:
-            config = load_topics(self.topics_path, self.known_providers)
-        except Exception as exc:  # noqa: BLE001 - any parse/validation/OS error keeps old config
-            log.error("config_reload_failed", error=str(exc))
-            return False
-        self.config = config
-        if self.scheduler is not None:
-            self._schedule_all()
-        log.info("config_reloaded", jobs=len(self.build_jobs(config)))
-        return True
+        published = 0
+        for r in rows:
+            members = subs[r["id"]]
+            if not members:  # subscribers vanished between the two reads
+                continue
+            interval = max(r["min_interval_s"], min(f for _, f in members))
+            if r["status"] == "degraded":
+                interval *= DEGRADED_FACTOR
+            job = FetchJobV2(
+                job_id=uuid.uuid4().hex,
+                provider=r["provider"],
+                source_id=r["id"],
+                topic_ids=[t for t, _ in members],
+                params=dict(r["config"]),
+                requested_at=now,
+            )
+            await conn.execute(
+                update(sources)
+                .where(sources.c.id == r["id"])
+                .values(next_fetch_at=now + self._jitter(interval))
+            )
+            await self._publish(streams.JOBS, job, job.job_id)
+            published += 1
+        return published
 
-    async def start(self) -> None:
-        self.scheduler = AsyncIOScheduler(timezone="UTC")
-        self._schedule_all()
-        self.scheduler.start()
+    # ------------------------------------------------------------------ step 2: queries
 
-    async def shutdown(self) -> None:
-        if self.scheduler is not None:
-            self.scheduler.shutdown(wait=False)
-            self.scheduler = None
+    async def _query_jobs(self, conn: AsyncConnection, now: datetime) -> int:
+        due = (
+            select(topics.c.id, topics.c.fetch_every_s, topic_profiles.c.profile)
+            .select_from(
+                topics.join(
+                    topic_profiles,
+                    and_(
+                        topic_profiles.c.topic_id == topics.c.id,
+                        topic_profiles.c.version == topics.c.active_profile_version,
+                    ),
+                )
+            )
+            .where(topics.c.status == "active", topics.c.next_query_fetch_at <= now)
+            .order_by(topics.c.next_query_fetch_at, topics.c.id)
+            .limit(self.batch)
+            .with_for_update(of=topics, skip_locked=True)
+        )
+        published = 0
+        for r in (await conn.execute(due)).mappings().all():
+            try:
+                profile = TopicProfile.model_validate(r["profile"])
+            except ValueError as exc:  # corrupt profile: skip this topic, keep the others going
+                log.error("query_profile_invalid", topic_id=r["id"], error=str(exc))
+                continue
+            await conn.execute(
+                update(topics)
+                .where(topics.c.id == r["id"])
+                .values(next_query_fetch_at=now + self._jitter(r["fetch_every_s"]))
+            )
+            for provider, params in provider_map(profile, r["fetch_every_s"]).items():
+                job = FetchJobV2(
+                    job_id=uuid.uuid4().hex,
+                    provider=provider,
+                    source_id=None,
+                    topic_ids=[r["id"]],
+                    params=params,
+                    requested_at=now,
+                )
+                await self._publish(streams.JOBS, job, job.job_id)
+                published += 1
+        return published
+
+    # ------------------------------------------------------------------ step 3: reports
+
+    async def _reports(self, conn: AsyncConnection, now: datetime) -> int:
+        due = (
+            select(topics.c.id, topics.c.report_every, topics.c.report_tz, topics.c.next_report_at)
+            .where(topics.c.status == "active", topics.c.next_report_at <= now)
+            .order_by(topics.c.next_report_at, topics.c.id)
+            .limit(self.batch)
+            .with_for_update(skip_locked=True)
+        )
+        published = 0
+        for r in (await conn.execute(due)).mappings().all():
+            scheduled = r["next_report_at"]
+            try:
+                following = _next_report_slot(r["report_every"], r["report_tz"], scheduled, now)
+            except ValueError as exc:  # invalid tz / schedule: must not crash the tick
+                log.error("report_schedule_invalid", topic_id=r["id"], error=str(exc))
+                continue
+            await conn.execute(
+                update(topics).where(topics.c.id == r["id"]).values(next_report_at=following)
+            )
+            # One request for the FIRST missed slot: catch-up without a burst.
+            await self._publish(
+                streams.REPORT_REQUESTS,
+                ReportRequest(topic_id=r["id"], scheduled_at=scheduled),
+                r["id"],
+            )
+            published += 1
+        return published

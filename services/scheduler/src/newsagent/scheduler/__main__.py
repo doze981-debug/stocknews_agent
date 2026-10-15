@@ -2,40 +2,46 @@
 
 import asyncio
 import os
-import signal
 import socket
 
+from newsagent.common.db.engine import create_engine
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers
 from newsagent.contracts.bus import RedisStreamsBus
-from newsagent.plugins.registry import known_provider_names
-from newsagent.scheduler.service import LeaderLock, Scheduler
+from newsagent.scheduler.service import DbScheduler, LeaderLock
 from redis.asyncio import Redis
+from sqlalchemy import text
 
 
 async def main() -> None:
     settings = get_settings()
     configure_logging("scheduler")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    engine = create_engine(settings.database_url)
     bus = RedisStreamsBus(redis)
     instance_id = f"{socket.gethostname()}:{os.getpid()}"
     lock = LeaderLock(redis, instance_id=instance_id)
-    scheduler = Scheduler(bus, lock, settings.topics_path, known_provider_names())
+    scheduler = DbScheduler(engine, bus, lock)
     stop = asyncio.Event()
     install_signal_handlers(stop)
-    asyncio.get_running_loop().add_signal_handler(signal.SIGHUP, scheduler.reload)
-    health = await start_health_server(settings.health_port, {"redis": redis.ping})
-    await scheduler.start()
+
+    async def db_ping() -> bool:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return True
+
+    health = await start_health_server(settings.health_port, {"redis": redis.ping, "db": db_ping})
     renew = asyncio.create_task(scheduler.renew_loop(stop))
     try:
-        await stop.wait()
+        await scheduler.run(stop)
     finally:
+        stop.set()
         await renew
-        await scheduler.shutdown()
         await lock.release()
         await health.cleanup()
+        await engine.dispose()
         await redis.aclose()
 
 
