@@ -871,6 +871,25 @@ async def test_put_profile_on_error_topic_checks_capacity(http, db, redis):
     assert (await topic_row(db, "err-0002")).status == "active"
 
 
+async def test_regenerate_on_error_topic_checks_capacity(http, db, redis):
+    a, h = await mkuser(db, "a@x.io")
+    async with db.begin() as c:
+        await c.execute(update(users).where(users.c.id == a.id).values(max_active_topics=1))
+    await mktopic(db, a, "live-0001")
+    await mktopic(db, a, "err-0002", status="error", status_reason="profiling_stalled: x")
+    r = await http.post("/v1/topics/err-0002/regenerate", headers=h)
+    assert r.status_code == 409
+    assert await entries(redis, streams.PROFILE_REQUESTS) == []
+    # the owner sees why the topic is in error
+    detail = (await http.get("/v1/topics/err-0002", headers=h)).json()
+    assert detail["status"] == "error" and detail["status_reason"] == "profiling_stalled: x"
+    await http.delete("/v1/topics/live-0001", headers=h)
+    r = await http.post("/v1/topics/err-0002/regenerate", headers=h)
+    assert r.status_code == 202
+    reqs = await entries(redis, streams.PROFILE_REQUESTS)
+    assert [q["topic_id"] for q in reqs] == ["err-0002"]
+
+
 async def test_create_publishes_before_commit(db, bus, redis, clock):
     """Ruling: the profile request is published inside the create transaction, so a Redis
     failure rolls the topic back (the profiler retries requests that race the commit)."""

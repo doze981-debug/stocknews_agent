@@ -49,7 +49,7 @@ SLUG_ATTEMPTS = 5
 RATE_LIMIT_PER_HOUR = 10  # topic creations + regenerations per user (spec 7.4)
 RATE_KEY_TTL_S = 2 * 3600
 # Statuses that count towards users.max_active_topics.
-COUNTED_STATUSES = frozenset({"profiling", "active"})
+COUNTED_STATUSES = tr.COUNTED_STATUSES
 LAST_REPORTS = 5
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]+$")
@@ -569,6 +569,9 @@ def build_v1_router(
             topic = await owned_topic(conn, topic_id, user)
         if topic.status == "deleted":
             raise HTTPException(status_code=409, detail="topic is deleted")
+        if topic.status == "error":  # a successful profile activates it: one more active topic
+            async with engine.begin() as conn:
+                await check_capacity(conn, topic.owner_id)
         slot = await reserve_slot(topic.owner_id, now)
         try:
             await publish_profile_request(topic.id, "regenerate", now)

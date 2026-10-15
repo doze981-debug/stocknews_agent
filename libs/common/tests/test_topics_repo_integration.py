@@ -291,6 +291,53 @@ async def test_migration_roundtrip(pg_url):
             os.environ["DATABASE_URL"] = prev
 
 
+async def test_migration_0003_status_reason(pg_url):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    root = Path(__file__).resolve().parents[3]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    prev = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = pg_url
+
+    async def columns() -> set[tuple[str, str]]:
+        eng = create_async_engine(pg_url)
+        try:
+            async with eng.connect() as c:
+                rows = await c.execute(
+                    text(
+                        "SELECT table_name, column_name FROM information_schema.columns "
+                        "WHERE column_name = 'status_reason'"
+                    )
+                )
+                return {tuple(r) for r in rows}
+        finally:
+            await eng.dispose()
+
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, "0002")
+        assert await columns() == set()
+        await asyncio.to_thread(command.upgrade, cfg, "0003")
+        assert await columns() == {("topics", "status_reason"), ("sources", "status_reason")}
+    finally:
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        if prev is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev
+
+
+async def test_update_topic_clears_status_reason_off_error(conn):
+    user = await tr.create_user(conn, "a@example.com")
+    await tr.insert_topic(conn, topic_row(user.id))
+    await tr.update_topic(conn, "t-1abc", status="error", status_reason="boom")
+    assert (await tr.get_topic(conn, "t-1abc", owner_id=None)).status_reason == "boom"
+    await tr.update_topic(conn, "t-1abc", status="active")
+    assert (await tr.get_topic(conn, "t-1abc", owner_id=None)).status_reason is None
+
+
 async def test_activate_profile_requires_existing_version(conn):
     user = await tr.create_user(conn, "a@example.com")
     await tr.insert_topic(conn, topic_row(user.id))

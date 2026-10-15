@@ -127,6 +127,7 @@ topics = Table(
     Column("owner_id", UUID(as_uuid=True), nullable=False),
     Column("subject", Text, nullable=False),
     Column("status", Text, nullable=False),
+    Column("status_reason", Text),  # why the topic is in `error` (0003)
     Column("report_every", Text, nullable=False),
     Column("report_tz", Text, nullable=False, server_default=text("'Europe/Rome'")),
     Column("send_empty_reports", Boolean, nullable=False, server_default=text("false")),
@@ -173,6 +174,7 @@ sources = Table(
     Column("tags", ARRAY(Text), nullable=False),
     Column("min_interval_s", Integer, nullable=False),
     Column("status", Text, nullable=False, server_default=text("'active'")),
+    Column("status_reason", Text),  # why the source was disabled automatically (0003)
     Column("created_by", Text, nullable=False),
     Column("next_fetch_at", _Ts),
     Column("last_success_at", _Ts),

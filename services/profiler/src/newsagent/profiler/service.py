@@ -340,7 +340,7 @@ class Profiler:
         self, topic_id: str, req: ProfileRequest, started: datetime, error: str
     ) -> None:
         async with self._engine.begin() as conn:
-            await tr.update_topic(conn, topic_id, status="error")
+            await tr.update_topic(conn, topic_id, status="error", status_reason=error)
             await tr.add_topic_run(
                 conn,
                 topic_id,
@@ -351,6 +351,13 @@ class Profiler:
                 {"error": error, "reason": req.reason, "attempt": req.attempt},
             )
         log.error("profile_failed", error=error)
+
+    async def _has_capacity(self, conn: AsyncConnection, topic: TopicRow) -> bool:
+        owner = await tr.lock_user(conn, topic.owner_id)
+        if owner is None:
+            return False
+        n = await tr.count_topics(conn, owner_id=topic.owner_id, statuses=set(tr.COUNTED_STATUSES))
+        return n < owner.max_active_topics
 
     async def _skip_superseded_retry(
         self, topic_id: str, req: ProfileRequest, started: datetime, active: ProfileRow | None
@@ -574,6 +581,14 @@ class Profiler:
             activated = False
             if current.status == "deleted":
                 outcome = "saved_topic_deleted"  # never resurrect a deleted topic
+            elif current.status == "error" and not await self._has_capacity(conn, current):
+                # Activating an `error` topic adds an active topic (as PUT /profile checks):
+                # over the owner's limit the profile is saved and pointed at, status unchanged.
+                await tr.activate_profile(conn, topic.id, version, source_ids)
+                await tr.update_topic(
+                    conn, topic.id, status="error", status_reason="active topic limit reached"
+                )
+                outcome = "saved_over_capacity"
             elif current.status == "paused":
                 # Point the paused topic at the new profile so a resume uses it, but do not
                 # activate it (no status change, no scheduling, no event).

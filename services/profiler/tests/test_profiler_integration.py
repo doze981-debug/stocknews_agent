@@ -6,7 +6,7 @@ import httpx
 import pytest
 from newsagent.common.budget import LlmBudget
 from newsagent.common.db import topics_repo as tr
-from newsagent.common.db.schema import topic_runs, topic_sources
+from newsagent.common.db.schema import topic_runs, topic_sources, users
 from newsagent.common.netguard import make_http_client
 from newsagent.common.settings import Settings
 from newsagent.contracts.events import ProfileRequest, TopicEvent
@@ -454,3 +454,36 @@ async def test_retry_on_profiling_topic_runs(engine, redis, bus, conn):
     await make(engine, redis, bus, llm_profile()).handle(request("regenerate", attempt=2))
     active = await tr.get_active_profile(conn, TID)
     assert (active.version, active.created_by) == (1, "profiler")
+
+
+async def test_regenerate_on_error_topic_respects_capacity(engine, redis, bus, conn):
+    owner = await setup(conn, status="error")
+    await conn.execute(users.update().where(users.c.id == owner).values(max_active_topics=1))
+    await tr.insert_topic(
+        conn,
+        tr.TopicRow(
+            id="other-topic",
+            owner_id=owner,
+            subject="other",
+            status="active",
+            report_every="1d",
+            report_tz="UTC",
+            fetch_every_s=3600,
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+    )
+    await conn.commit()
+    await make(engine, redis, bus, llm_profile()).handle(request("regenerate"))
+    topic = await tr.get_topic(conn, TID, owner_id=owner)
+    assert topic.status == "error" and topic.status_reason == "active topic limit reached"
+    assert topic.active_profile_version == 1  # saved and pointed at, not activated
+    runs = (await conn.execute(select(topic_runs).where(topic_runs.c.topic_id == TID))).all()
+    assert runs[-1].status == "saved_over_capacity"
+    assert await topic_events(redis) == []
+
+    await tr.update_topic(conn, "other-topic", status="paused")
+    await conn.commit()
+    await make(engine, redis, bus, llm_profile()).handle(request("regenerate"))
+    topic = await tr.get_topic(conn, TID, owner_id=owner)
+    assert topic.status == "active" and topic.status_reason is None

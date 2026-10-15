@@ -33,6 +33,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 DEGRADED_AFTER_FAILURES = 5
+# Topic statuses that count toward a user's `max_active_topics`.
+COUNTED_STATUSES = frozenset({"profiling", "active"})
 SCRAPE_STALE_AFTER = timedelta(hours=24)
 
 
@@ -51,6 +53,7 @@ class TopicRow(BaseModel):
     owner_id: UUID
     subject: str
     status: str
+    status_reason: str | None = None  # why the topic is in `error`; cleared on leaving it
     report_every: str
     report_tz: str = "Europe/Rome"
     send_empty_reports: bool = False
@@ -90,6 +93,7 @@ class SourceRow(BaseModel):
     tags: list[str]
     min_interval_s: int
     status: str
+    status_reason: str | None = None  # why the source was disabled automatically
     created_by: str
     next_fetch_at: UtcDatetime | None
     last_success_at: UtcDatetime | None
@@ -307,6 +311,8 @@ async def update_topic(conn: AsyncConnection, topic_id: str, **fields: Any) -> b
     if immutable or unknown:
         raise ValueError(f"cannot update topic fields: {sorted(immutable | unknown)}")
     fields.setdefault("updated_at", utcnow())
+    if "status" in fields and fields["status"] != "error":
+        fields.setdefault("status_reason", None)  # the reason only describes `error`
     result = await conn.execute(update(topics).where(topics.c.id == topic_id).values(**fields))
     return result.rowcount > 0
 
@@ -460,6 +466,8 @@ async def update_source(conn: AsyncConnection, source_id: str, **fields: Any) ->
         raise ValueError(f"cannot update source fields: {sorted(bad)}")
     if fields.get("status") == "active":
         fields["consecutive_failures"] = 0
+    if "status" in fields:
+        fields["status_reason"] = None  # an admin decision replaces any automatic reason
     stmt = update(sources).where(sources.c.id == source_id).returning(*sources.c)
     if fields:
         stmt = stmt.values(**fields)
@@ -500,6 +508,8 @@ async def record_source_fetch(
     status: Literal["ok", "error"],
     n_items: int,
     error: str | None,
+    *,
+    disable_reason: str | None = None,
 ) -> tuple[str, str] | None:
     """Record a fetch and apply the health rules (spec 5.6).
 
@@ -507,7 +517,8 @@ async def record_source_fetch(
 
     Time is taken from `finished_at` (injectable clock). Rules: 5 consecutive failures ->
     degraded; a scrape source with no non-empty fetch for 24h -> degraded; a successful
-    non-empty fetch -> active again; `disabled` is never changed.
+    non-empty fetch -> active again; `disabled` is never changed. With `disable_reason`
+    (e.g. a robots.txt refusal, spec 5.5) the source becomes `disabled` with that reason.
     """
     _require_aware("started_at", started_at)
     _require_aware("finished_at", finished_at)
@@ -536,7 +547,10 @@ async def record_source_fetch(
     last_nonempty = finished_at if nonempty else row["last_nonempty_at"]
 
     old_status = new_status = row["status"]
-    if new_status != "disabled":
+    reason = row["status_reason"]
+    if new_status != "disabled" and disable_reason is not None:
+        new_status, reason = "disabled", disable_reason
+    elif new_status != "disabled":
         stale_since = last_nonempty if last_nonempty is not None else row["created_at"]
         scrape_stale = row["access"] == "scrape" and stale_since < finished_at - SCRAPE_STALE_AFTER
         if nonempty:
@@ -549,6 +563,7 @@ async def record_source_fetch(
         .where(sources.c.id == source_id)
         .values(
             status=new_status,
+            status_reason=reason,
             consecutive_failures=failures,
             last_success_at=last_success,
             last_nonempty_at=last_nonempty,

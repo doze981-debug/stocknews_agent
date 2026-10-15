@@ -18,17 +18,18 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
-from newsagent.common.db.schema import sources, topic_profiles, topic_sources, topics
+from newsagent.common.db import topics_repo as tr
+from newsagent.common.db.schema import sources, topic_profiles, topic_runs, topic_sources, topics
 from newsagent.common.logging import bound_context
 from newsagent.common.metrics import SCHEDULER_JOBS, SCHEDULER_TICK_ERRORS
 from newsagent.common.registry import provider_map
 from newsagent.common.settings import utcnow
 from newsagent.contracts import streams
 from newsagent.contracts.bus import EventBus
-from newsagent.contracts.events import FetchJobV2, ReportRequest
+from newsagent.contracts.events import FetchJobV2, ProfileRequest, ReportRequest
 from newsagent.contracts.topics import TopicProfile, next_report_after, parse_report_every
 from redis.asyncio import Redis
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 log = structlog.get_logger()
@@ -36,6 +37,10 @@ log = structlog.get_logger()
 RENEW_INTERVAL_S = 10
 DEGRADED_FACTOR = 4
 JITTER = (0.9, 1.1)
+PROFILING_STALL = timedelta(minutes=15)  # a topic still `profiling` after this is re-requested
+MAX_PROFILE_SWEEPS = 3  # re-requests before the topic is given up as `error`
+SWEEP_RUN_KIND = "profile_sweep"
+PROFILING_STALLED_REASON = "profiling_stalled: no profile after {n} automatic retries"
 
 # Renew if we own the key, otherwise try to take it (atomic).
 _ACQUIRE_OR_RENEW = """
@@ -166,6 +171,7 @@ class DbScheduler:
             ("source_jobs", "source", self._source_jobs),
             ("query_jobs", "query", self._query_jobs),
             ("reports", "report", self._reports),
+            ("profile_sweeps", "profile_sweep", self._profiling_sweep),
         )
         counts: dict[str, int] = {}
         for name, kind, step in steps:
@@ -187,7 +193,9 @@ class DbScheduler:
     def _jitter(self, seconds: float) -> timedelta:
         return timedelta(seconds=seconds * self.rng.uniform(*JITTER))
 
-    async def _publish(self, stream: str, event: FetchJobV2 | ReportRequest, trace: str) -> None:
+    async def _publish(
+        self, stream: str, event: FetchJobV2 | ReportRequest | ProfileRequest, trace: str
+    ) -> None:
         with bound_context(trace_id=trace):
             await self.bus.publish(stream, event)
 
@@ -333,3 +341,70 @@ class DbScheduler:
             await self._publish(streams.REPORT_REQUESTS, request, r["id"])
             published += 1
         return published
+
+    # ------------------------------------------------------------------ step 4: profiling sweep
+
+    async def _profiling_sweep(self, conn: AsyncConnection, now: datetime) -> int:
+        """Recover topics stuck in `profiling` (their ProfileRequest was lost or DLQ'd).
+
+        A topic whose `updated_at` is older than PROFILING_STALL gets a new
+        ProfileRequest(regenerate, attempt=n), and `updated_at` is bumped so the next sweep
+        waits another PROFILING_STALL. Sweeps are counted as `topic_runs(kind='profile_sweep')`
+        since the topic's last profiler run; after MAX_PROFILE_SWEEPS the topic is set to
+        `error` with a `status_reason` the owner sees in GET /v1/topics/{id}.
+        """
+        due = (
+            select(topics.c.id)
+            .where(topics.c.status == "profiling", topics.c.updated_at < now - PROFILING_STALL)
+            .order_by(topics.c.updated_at, topics.c.id)
+            .limit(self.batch)
+            .with_for_update(skip_locked=True, key_share=True)
+        )
+        ids = list((await conn.execute(due)).scalars())
+        if not ids:
+            return 0
+        counts = await self._sweep_counts(conn, ids)
+        published = 0
+        for topic_id in ids:
+            n = counts.get(topic_id, 0)
+            if n >= MAX_PROFILE_SWEEPS:
+                reason = PROFILING_STALLED_REASON.format(n=n)
+                await tr.update_topic(
+                    conn, topic_id, status="error", status_reason=reason, updated_at=now
+                )
+                await tr.add_topic_run(
+                    conn, topic_id, "profile", now, now, "error", {"error": reason, "sweeps": n}
+                )
+                log.error("topic_profiling_stalled", topic_id=topic_id, sweeps=n)
+                continue
+            request = ProfileRequest(
+                topic_id=topic_id, reason="regenerate", requested_at=now, attempt=n + 1
+            )
+            await tr.update_topic(conn, topic_id, updated_at=now)
+            await tr.add_topic_run(
+                conn, topic_id, SWEEP_RUN_KIND, now, now, "requested", {"attempt": n + 1}
+            )
+            await self._publish(streams.PROFILE_REQUESTS, request, topic_id)
+            log.warning("topic_profiling_swept", topic_id=topic_id, attempt=n + 1)
+            published += 1
+        return published
+
+    async def _sweep_counts(self, conn: AsyncConnection, ids: list[str]) -> dict[str, int]:
+        """Sweeps per topic since its last profiler run (any outcome resets the count)."""
+        runs = topic_runs.alias("r")
+        prof = topic_runs.alias("p")
+        last_profile = (
+            select(func.max(prof.c.started_at))
+            .where(prof.c.topic_id == runs.c.topic_id, prof.c.kind == "profile")
+            .scalar_subquery()
+        )
+        stmt = (
+            select(runs.c.topic_id, func.count())
+            .where(
+                runs.c.topic_id.in_(ids),
+                runs.c.kind == SWEEP_RUN_KIND,
+                or_(last_profile.is_(None), runs.c.started_at > last_profile),
+            )
+            .group_by(runs.c.topic_id)
+        )
+        return {tid: int(n) for tid, n in (await conn.execute(stmt)).all()}

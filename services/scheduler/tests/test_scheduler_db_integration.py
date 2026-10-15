@@ -4,11 +4,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from newsagent.common.db import topics_repo as tr
-from newsagent.common.db.schema import sources, topics
+from newsagent.common.db.schema import sources, topic_runs, topics
 from newsagent.contracts import streams
-from newsagent.contracts.events import FetchJobV2, ReportRequest
+from newsagent.contracts.events import FetchJobV2, ProfileRequest, ReportRequest
 from newsagent.contracts.topics import SourceSpec, TopicProfile
-from newsagent.scheduler.service import DbScheduler, LeaderLock
+from newsagent.scheduler.service import MAX_PROFILE_SWEEPS, DbScheduler, LeaderLock
 from sqlalchemy import select, text, update
 
 pytestmark = pytest.mark.integration
@@ -137,7 +137,7 @@ async def test_shared_source_one_job_three_topics(engine, redis, conn, owner):
     await conn.commit()
     sched, bus = make(engine, redis)
     counts = await sched.tick()
-    assert counts == {"source_jobs": 1, "query_jobs": 0, "reports": 0}
+    assert counts == {"source_jobs": 1, "query_jobs": 0, "reports": 0, "profile_sweeps": 0}
     (job,) = bus.of(streams.JOBS)
     assert isinstance(job, FetchJobV2)
     assert job.source_id == "s1" and job.provider == "rss"
@@ -258,7 +258,12 @@ async def test_paused_topic_no_jobs_no_reports(engine, redis, conn, owner):
         )
     await conn.commit()
     sched, bus = make(engine, redis)
-    assert await sched.tick() == {"source_jobs": 0, "query_jobs": 0, "reports": 0}
+    assert await sched.tick() == {
+        "source_jobs": 0,
+        "query_jobs": 0,
+        "reports": 0,
+        "profile_sweeps": 0,
+    }
     assert bus.published == []
     assert await next_fetch(engine, "s1") is None
     # a paused subscriber does not hide an active one
@@ -389,7 +394,12 @@ async def test_leadership_lost_stops_ticking(engine, redis, conn, owner):
     await conn.commit()
     sched, bus = make(engine, redis)
     sched.is_leader = False
-    assert await sched.tick() == {"source_jobs": 0, "query_jobs": 0, "reports": 0}
+    assert await sched.tick() == {
+        "source_jobs": 0,
+        "query_jobs": 0,
+        "reports": 0,
+        "profile_sweeps": 0,
+    }
     assert bus.published == []
 
     holder: list[DbScheduler] = []
@@ -402,5 +412,96 @@ async def test_leadership_lost_stops_ticking(engine, redis, conn, owner):
     sched2, bus2 = make(engine, redis, LosingBus())
     holder.append(sched2)
     counts = await sched2.tick()
-    assert counts == {"source_jobs": 1, "query_jobs": 0, "reports": 0}
+    assert counts == {"source_jobs": 1, "query_jobs": 0, "reports": 0, "profile_sweeps": 0}
     assert bus2.of(streams.REPORT_REQUESTS) == []
+
+
+# --------------------------------------------------------------------------- profiling sweep
+
+
+async def seed_profiling(conn, owner, tid, updated_at):
+    await tr.insert_topic(
+        conn,
+        tr.TopicRow(
+            id=tid,
+            owner_id=owner,
+            subject="stuck subject",
+            status="profiling",
+            report_every="1d",
+            fetch_every_s=1800,
+            created_at=updated_at,
+            updated_at=updated_at,
+        ),
+    )
+
+
+async def topic(engine, tid):
+    async with engine.connect() as c:
+        return await tr.get_topic(c, tid, owner_id=None)
+
+
+async def test_profiling_sweep_republishes_then_errors(engine, redis, conn, owner):
+    await seed_profiling(conn, owner, "t-stuck", NOW - timedelta(minutes=16))
+    await conn.commit()
+    sched, bus = make(engine, redis)
+    t = NOW
+    for n in range(1, MAX_PROFILE_SWEEPS + 1):
+        sched.clock = lambda t=t: t
+        assert (await sched.tick())["profile_sweeps"] == 1
+        reqs = bus.of(streams.PROFILE_REQUESTS)
+        assert isinstance(reqs[-1], ProfileRequest)
+        assert (reqs[-1].topic_id, reqs[-1].reason, reqs[-1].attempt) == (
+            "t-stuck",
+            "regenerate",
+            n,
+        )
+        assert (await topic(engine, "t-stuck")).updated_at == t
+        # not due again before another 15 minutes
+        assert (await sched.tick())["profile_sweeps"] == 0
+        t += timedelta(minutes=16)
+    sched.clock = lambda: t
+    assert (await sched.tick())["profile_sweeps"] == 0  # given up: no 4th request
+    assert len(bus.of(streams.PROFILE_REQUESTS)) == MAX_PROFILE_SWEEPS
+    stuck = await topic(engine, "t-stuck")
+    assert stuck.status == "error" and "profiling_stalled" in stuck.status_reason
+    async with engine.connect() as c:
+        runs = (
+            await c.execute(
+                select(topic_runs.c.kind, topic_runs.c.status)
+                .where(topic_runs.c.topic_id == "t-stuck")
+                .order_by(topic_runs.c.started_at)
+            )
+        ).all()
+    assert [tuple(r) for r in runs] == [("profile_sweep", "requested")] * 3 + [("profile", "error")]
+
+
+async def test_recent_profiling_topic_not_swept(engine, redis, conn, owner):
+    await seed_profiling(conn, owner, "t-fresh", NOW - timedelta(minutes=5))
+    await conn.commit()
+    sched, bus = make(engine, redis)
+    assert (await sched.tick())["profile_sweeps"] == 0
+    assert bus.of(streams.PROFILE_REQUESTS) == []
+
+
+async def test_profiling_sweep_count_resets_after_a_profiler_run(engine, redis, conn, owner):
+    await seed_profiling(conn, owner, "t-1", NOW - timedelta(hours=1))
+    for i in range(MAX_PROFILE_SWEEPS):  # old sweeps from before the last profiler run
+        await tr.add_topic_run(
+            conn, "t-1", "profile_sweep", NOW - timedelta(hours=3, minutes=i), None, "requested", {}
+        )
+    await tr.add_topic_run(conn, "t-1", "profile", NOW - timedelta(hours=2), None, "ok", {})
+    await conn.commit()
+    sched, bus = make(engine, redis)
+    assert (await sched.tick())["profile_sweeps"] == 1
+    assert bus.of(streams.PROFILE_REQUESTS)[0].attempt == 1
+
+
+async def test_profiling_sweep_publish_failure_rolls_back(engine, redis, conn, owner):
+    await seed_profiling(conn, owner, "t-1", NOW - timedelta(hours=1))
+    await conn.commit()
+    sched, bus = make(engine, redis, RecordingBus(fail_on=streams.PROFILE_REQUESTS))
+    assert (await sched.tick())["profile_sweeps"] == 0
+    assert (await topic(engine, "t-1")).updated_at == NOW - timedelta(hours=1)  # rolled back
+    bus.fail_on = None
+    assert (await sched.tick())["profile_sweeps"] == 1
+    assert bus.of(streams.PROFILE_REQUESTS)[0].attempt == 1  # the failed sweep was not counted
