@@ -118,7 +118,7 @@ def make(bus, redis, config, http, prompt, mock=LLM_OK, daily=10.0):
     budget = LlmBudget(redis, daily, clock=lambda: NOW)
     llm = Spy(LlmEnricher("openai/m1", None, prompt, budget, mock_response=mock))
     svc = EnricherService(
-        bus, redis, config, http, ClusterIndex(redis), llm, budget, clock=lambda: NOW
+        bus, redis, lambda: config, http, ClusterIndex(redis), llm, budget, clock=lambda: NOW
     )
     return svc, llm, budget
 
@@ -308,3 +308,110 @@ async def test_reenrich_drops_corrupt_item(bus, redis, config, http, prompt):
     await redis.lpush(REENRICH_QUEUE, "{garbage")
     assert await svc.process_reenrich() == 0
     assert await redis.llen(REENRICH_QUEUE) == 0
+
+
+# ------------------------------------------------------------------ live registry (Task 10)
+
+
+class Live:
+    def __init__(self, cfg: TopicsConfig) -> None:
+        self.cfg = cfg
+
+    def __call__(self) -> TopicsConfig:
+        return self.cfg
+
+
+def make_live(bus, redis, live, http, prompt, *, owners=None, user_budgets=None, daily=10.0):
+    budget = LlmBudget(redis, daily, clock=lambda: NOW)
+    llm = Spy(LlmEnricher("openai/m1", None, prompt, budget, mock_response=LLM_OK))
+    svc = EnricherService(
+        bus,
+        redis,
+        live,
+        http,
+        ClusterIndex(redis),
+        llm,
+        budget,
+        clock=lambda: NOW,
+        owner_of=(owners or {}).get,
+        user_budget_usd=(user_budgets or {}).get,
+    )
+    return svc, llm, budget
+
+
+@respx.mock
+async def test_enricher_uses_live_registry(bus, redis, config, http, prompt):
+    respx.get(url__regex=r"https://example\.com/.*").respond(404)
+    live = Live(config)
+    svc, llm, _ = make_live(bus, redis, live, http, prompt)
+    await svc.handle_raw(raw("a1").model_dump(mode="json"))
+    assert llm.topics == [["fed"]]
+
+    # The registry swaps its snapshot: the same text now matches a different topic.
+    tenant = TenantConfig.model_validate({"id": "x", "alert_channels": []})
+    live.cfg = TopicsConfig(tenants=[tenant], topics=[_topic("other", "fomc", threshold=0.5)])
+    r2 = raw("a2", title="Fomc minutes show a split committee on balance sheet runoff")
+    await svc.handle_raw(r2.model_dump(mode="json"))
+    assert llm.topics[-1] == ["other"]
+    alerts = bus.on(ALERTS)
+    assert [a.topic_id for a in alerts] == ["fed", "other"]
+
+
+@respx.mock
+async def test_user_budget_exhausted_skips_llm(bus, redis, config, http, prompt):
+    respx.get(url__regex=r"https://example\.com/.*").respond(404)
+    svc, llm, _ = make_live(
+        bus,
+        redis,
+        Live(config),
+        http,
+        prompt,
+        owners={"fed": "u1", "other": "u2"},
+        user_budgets={"u1": 5.0, "u2": 1.0},
+    )
+    await LlmBudget(redis, 1.0, clock=lambda: NOW, scope="u2").add(1.0)
+    # "other" (normal, owner u2 exhausted) -> no call even though the global budget is fine.
+    await svc.handle_raw(raw("n1", title="oilprice jumps").model_dump(mode="json"))
+    assert llm.calls == 0
+    assert await redis.llen(REENRICH_QUEUE) == 0
+    # "fed" (owner u1 within budget) -> call.
+    await svc.handle_raw(raw("n2").model_dump(mode="json"))
+    assert llm.calls == 1
+
+
+@respx.mock
+async def test_cost_charged_to_global_and_owner_of_highest_priority(
+    bus, redis, config, http, prompt, monkeypatch
+):
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_: 0.25)
+    respx.get(url__regex=r"https://example\.com/.*").respond(404)
+    svc, llm, budget = make_live(
+        bus,
+        redis,
+        Live(config),
+        http,
+        prompt,
+        owners={"fed": "u1", "other": "u2"},
+        user_budgets={"u1": 5.0, "u2": 5.0},
+    )
+    # Both topics are candidates; "fed" is high priority -> its owner pays.
+    await svc.handle_raw(raw("c1", title="fomc and oilprice").model_dump(mode="json"))
+    assert llm.topics == [["fed", "other"]]
+    assert await budget.spent() == pytest.approx(0.25)
+    assert await LlmBudget(redis, 5.0, clock=lambda: NOW, scope="u1").spent() == 0.25
+    assert await LlmBudget(redis, 5.0, clock=lambda: NOW, scope="u2").spent() == 0.0
+
+
+@respx.mock
+async def test_unknown_owner_only_global_budget(bus, redis, config, http, prompt, monkeypatch):
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_: 0.1)
+    respx.get(url__regex=r"https://example\.com/.*").respond(404)
+    svc, llm, budget = make_live(bus, redis, Live(config), http, prompt)
+    await svc.handle_raw(raw("o1").model_dump(mode="json"))
+    assert llm.calls == 1
+    assert await budget.spent() == pytest.approx(0.1)
+    assert await redis.keys("llm_cost:*") == [f"llm_cost:{NOW:%Y-%m-%d}"]

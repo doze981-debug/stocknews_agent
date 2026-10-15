@@ -7,6 +7,7 @@ httpx exception (``from None``), whose text contains the URL.
 
 import html as html_lib
 import re
+from collections.abc import Mapping
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -28,7 +29,7 @@ class Notifier(Protocol):
     ) -> None: ...
 
 
-def _lookup(mapping: dict[str, str], channel: str, kind: str) -> str:
+def _lookup(mapping: Mapping[str, str], channel: str, kind: str) -> str:
     _, _, name = channel.partition(":")
     try:
         return mapping[name]
@@ -51,7 +52,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 class TelegramNotifier:
-    def __init__(self, http: httpx.AsyncClient, bot_token: str, chats: dict[str, str]) -> None:
+    def __init__(self, http: httpx.AsyncClient, bot_token: str, chats: Mapping[str, str]) -> None:
         self._http = http
         self._url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         self._chats = chats
@@ -88,7 +89,7 @@ class EmailNotifier:
         user: str,
         password: str,
         sender: str,
-        recipients: dict[str, str],
+        recipients: Mapping[str, str],
     ) -> None:
         self._host = host
         self._port = port

@@ -1,6 +1,9 @@
 """LLM enrichment (entities, per-topic relevance, sentiment) via litellm."""
 
+import contextlib
 import json
+from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import get_args
 
@@ -16,6 +19,21 @@ TIMEOUT_S = 30
 _ENTITY_TYPES = set(get_args(Entity.model_fields["type"].annotation))
 
 log = structlog.get_logger(__name__)
+
+# Extra budgets (e.g. the topic owner's, spec 6.5) charged on top of the enricher's global one
+# for the calls made inside `charging(...)`.
+_extra_budgets: ContextVar[tuple[LlmBudget, ...]] = ContextVar(
+    "enricher_llm_extra_budgets", default=()
+)
+
+
+@contextlib.contextmanager
+def charging(*budgets: LlmBudget) -> Iterator[None]:
+    token = _extra_budgets.set(tuple(budgets))
+    try:
+        yield
+    finally:
+        _extra_budgets.reset(token)
 
 
 class LlmResult(BaseModel):
@@ -110,6 +128,11 @@ class LlmEnricher:
         except Exception:  # noqa: BLE001 - unknown/mock models have no price
             cost = 0.0
         await self._budget.add(cost)
+        for budget in _extra_budgets.get():
+            try:
+                await budget.add(cost)
+            except Exception:  # accounting must not lose the completion
+                log.exception("llm_cost_accounting_failed", scope=budget.scope)
         content = resp.choices[0].message.content
         if not isinstance(content, str):
             raise TypeError("empty LLM response")

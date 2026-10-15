@@ -16,7 +16,7 @@ from newsagent.contracts.events import AlertCandidate, EnrichedArticle, Entity, 
 from newsagent.contracts.streams import ALERTS, ENRICHED
 from newsagent.enricher.cluster import ClusterIndex
 from newsagent.enricher.fulltext import detect_lang, fetch_fulltext
-from newsagent.enricher.llm import LlmEnricher, LlmResult
+from newsagent.enricher.llm import LlmEnricher, LlmResult, charging
 from newsagent.enricher.prefilter import candidate_topics, keyword_scores
 from redis.asyncio import Redis
 
@@ -40,21 +40,30 @@ def _text(title: str, summary: str | None, body: str | None) -> str:
     return f"{title}\n{summary or ''}\n{body or ''}"[:MAX_TEXT_CHARS]
 
 
+def _none(_key: str) -> None:
+    return None
+
+
 class EnricherService:
     def __init__(
         self,
         bus: EventBus,
         redis: Redis,
-        config: TopicsConfig,
+        config_provider: Callable[[], TopicsConfig],
         http: httpx.AsyncClient,
         cluster: ClusterIndex,
         llm: LlmEnricher,
         budget: LlmBudget,
         clock: Callable[[], datetime] = utcnow,
+        *,
+        owner_of: Callable[[str], str | None] = _none,
+        user_budget_usd: Callable[[str], float | None] = _none,
     ) -> None:
         self._bus = bus
         self._redis = redis
-        self._config = config
+        self._config = config_provider  # live registry snapshot, read per article
+        self._owner_of = owner_of
+        self._user_budget_usd = user_budget_usd
         self._http = http
         self._cluster = cluster
         self._llm = llm
@@ -62,7 +71,7 @@ class EnricherService:
         self._clock = clock
 
     def _candidates(self, raw: RawArticle, text: str) -> list[TopicConfig]:
-        topics = self._config.topics
+        topics = self._config().topics
         scores = keyword_scores(text, topics)
         ids = set(candidate_topics(scores, raw.source_domain, topics))
         return [t for t in topics if t.id in ids]
@@ -96,7 +105,7 @@ class EnricherService:
         ENRICH_LATENCY_S.observe((enriched_at - raw.ingested_at).total_seconds())
         if not is_canonical:
             return
-        for topic in self._config.topics:
+        for topic in self._config().topics:
             rel = relevance.get(topic.id)
             if rel is not None and rel >= topic.alert_threshold:
                 await self._bus.publish(
@@ -116,12 +125,36 @@ class EnricherService:
     async def _enrich(
         self, raw: RawArticle, text: str, cands: list[TopicConfig]
     ) -> tuple[LlmResult | None, bool]:
-        """Returns (result, attempted). attempted is False when the budget forbids the call."""
+        """Returns (result, attempted). attempted is False when a budget forbids the call.
+
+        Both the global budget and the per-user one (spec 6.5) must allow the call; the user is
+        the owner of the highest-priority candidate topic, who is also charged for it.
+        """
         priority = "high" if any(t.priority == "high" for t in cands) else "normal"
         if not await self._budget.allows(priority):
             log.info("llm_skipped_budget", article_id=raw.article_id)
             return None, False
-        return await self._llm.enrich(raw.title, text, cands), True
+        user_budget = self._user_budget(cands)
+        if user_budget is not None and not await user_budget.allows(priority):
+            log.info("llm_skipped_user_budget", article_id=raw.article_id, user=user_budget.scope)
+            return None, False
+        extra = (user_budget,) if user_budget is not None else ()
+        with charging(*extra):
+            return await self._llm.enrich(raw.title, text, cands), True
+
+    def _user_budget(self, cands: list[TopicConfig]) -> LlmBudget | None:
+        lead = next((t for t in cands if t.priority == "high"), cands[0])
+        owner = self._owner_of(lead.id)
+        if owner is None:
+            return None
+        daily = self._user_budget_usd(owner)
+        if daily is None:
+            return None
+        try:
+            return LlmBudget(self._redis, daily, self._clock, scope=owner)
+        except ValueError:
+            log.warning("invalid_budget_scope", owner=owner)
+            return None
 
     def _version(self, res: LlmResult | None) -> str:
         return f"llm={res.model};prompt={self._llm.prompt_id}" if res else "none"

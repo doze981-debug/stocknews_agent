@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from newsagent.common.db import repository as repo
 from newsagent.contracts.config import TenantConfig, TopicConfig, TopicsConfig
@@ -55,7 +56,8 @@ class FakeNotifier:
 
 
 def sink(engine, redis, notifier, **kw) -> AlertSink:
-    return AlertSink(engine, redis, make_config(**kw), notifier, clock=lambda: T)
+    cfg = make_config(**kw)
+    return AlertSink(engine, redis, lambda: cfg, notifier, clock=lambda: T)
 
 
 async def test_alert_sent_and_recorded(engine, redis, conn):
@@ -102,7 +104,7 @@ async def test_hour_bucket_rolls_over(engine, redis, conn):
     n = FakeNotifier()
     cfg = make_config(alerts_per_hour=1, channels=("telegram:me",))
     now = [T]
-    s = AlertSink(engine, redis, cfg, n, clock=lambda: now[0])
+    s = AlertSink(engine, redis, lambda: cfg, n, clock=lambda: now[0])
     await s.handle(cand("a1", "c1"))
     await s.handle(cand("a2", "c2"))
     assert len(n.sent) == 1
@@ -128,7 +130,7 @@ async def test_rate_limited_skip_releases_cooldown(engine, redis, conn):
     n = FakeNotifier()
     cfg = make_config(alerts_per_hour=1, channels=("telegram:me",))
     now = [T]
-    s = AlertSink(engine, redis, cfg, n, clock=lambda: now[0])
+    s = AlertSink(engine, redis, lambda: cfg, n, clock=lambda: now[0])
     await s.handle(cand("a1", "c1"))
     await s.handle(cand("a2", "c2"))  # rate limited
     assert len(n.sent) == 1
@@ -171,3 +173,42 @@ async def test_unknown_topic_or_tenant_acked_without_touching_redis(
     assert n.sent == []
     assert await redis.keys("alert_cl:*") == []
     assert await redis.keys("alerts:*") == []
+
+
+async def test_config_is_read_live_and_alerts_enabled_gate(engine, redis, conn):
+    n = FakeNotifier()
+    holder = {"cfg": make_config(channels=("telegram:me",))}
+    enabled = {"t1": False}
+    s = AlertSink(
+        engine,
+        redis,
+        lambda: holder["cfg"],
+        n,
+        clock=lambda: T,
+        alerts_enabled=lambda tid: enabled.get(tid, False),
+    )
+    await s.handle(cand("a1", "c1"))  # alerts disabled for the topic: acked, nothing sent
+    assert n.sent == []
+    assert await redis.keys("alert*") == []
+
+    enabled["t1"] = True
+    holder["cfg"] = make_config(channels=("email:me",))  # registry swapped its snapshot
+    await s.handle(cand("a2", "c2"))
+    assert [c for c, *_ in n.sent] == ["email:me"]
+
+
+async def test_notifier_reads_live_address_book():
+    from newsagent.common.notify import TelegramNotifier
+
+    book: dict[str, str] = {}
+    sent = []
+
+    def handler(request):
+        sent.append(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        notifier = TelegramNotifier(http, "tok", book)
+        book["me"] = "123"  # address appears after construction (registry refresh)
+        await notifier.send("telegram:me", "s", "hello")
+    assert len(sent) == 1 and b"123" in sent[0]

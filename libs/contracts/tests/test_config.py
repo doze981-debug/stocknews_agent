@@ -154,3 +154,17 @@ def test_topic_config_schedule_default():
         digest_min_relevance=0.5,
     )
     assert t.schedule == "*/15 * * * *"
+
+
+def test_load_provider_limits_file_or_defaults(tmp_path):
+    from newsagent.contracts.config import DEFAULT_PROVIDER_LIMITS, load_provider_limits
+
+    assert load_provider_limits(tmp_path / "missing.yaml") == DEFAULT_PROVIDER_LIMITS
+    text = (
+        make(tmp_path).read_text()
+        + "provider_limits:\n  gdelt: { rate_per_minute: 30, burst: 2 }\n"
+    )
+    limits = load_provider_limits(write(tmp_path, text))
+    assert limits["gdelt"].rate_per_minute == 30 and limits["gdelt"].burst == 2
+    assert limits["finnhub"] == DEFAULT_PROVIDER_LIMITS["finnhub"]
+    assert DEFAULT_PROVIDER_LIMITS["gdelt"].rate_per_minute == 12  # defaults not mutated

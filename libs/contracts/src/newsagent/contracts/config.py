@@ -155,6 +155,21 @@ class TopicsConfig(BaseModel):
         return [t for t in self.topics if t.tenant == tenant_id]
 
 
+def load_provider_limits(path: Path) -> dict[str, ProviderLimit]:
+    """Provider rate limits: phase-1 defaults overridden by the `provider_limits` section of
+    the topics file when it exists (DB-driven services have no other source for them)."""
+    limits = {k: v.model_copy() for k, v in DEFAULT_PROVIDER_LIMITS.items()}
+    p = Path(path)
+    if not p.is_file():
+        return limits
+    raw = yaml.safe_load(p.read_text()) or {}
+    if not isinstance(raw, dict):
+        raise TypeError(f"topics file {p} is not a mapping")
+    for name, lim in (raw.get("provider_limits") or {}).items():
+        limits[name] = ProviderLimit.model_validate(lim)
+    return limits
+
+
 def load_topics(path: Path, known_providers: set[str] | None = None) -> TopicsConfig:
     """Load and validate a topics file; `defaults` are merged into each topic (topic wins)."""
     raw = yaml.safe_load(Path(path).read_text()) or {}

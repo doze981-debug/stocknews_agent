@@ -11,6 +11,7 @@ import hashlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 import structlog
 from newsagent.common.db.schema import (
@@ -19,9 +20,17 @@ from newsagent.common.db.schema import (
     topic_sources,
     topics,
     user_channels,
+    users,
 )
+from newsagent.common.metrics import TOPICS_ACTIVE
 from newsagent.contracts import streams
-from newsagent.contracts.config import ProviderLimit, TenantConfig, TopicConfig, TopicsConfig
+from newsagent.contracts.config import (
+    ProviderLimit,
+    TenantConfig,
+    TopicConfig,
+    TopicsConfig,
+    load_provider_limits,
+)
 from newsagent.contracts.events import TopicEvent
 from newsagent.contracts.topics import TopicProfile
 from redis.asyncio import Redis
@@ -71,6 +80,8 @@ class _Snapshot:
     versions: dict[str, int] = field(default_factory=dict)
     authorities: dict[str, str] = field(default_factory=dict)
     addresses: dict[str, dict[str, str]] = field(default_factory=dict)
+    alerts_enabled: frozenset[str] = frozenset()
+    user_budgets: dict[str, float] = field(default_factory=dict)
 
 
 def provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[str, Any]]:
@@ -117,6 +128,7 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
                     topics.c.report_min_relevance,
                     topics.c.active_profile_version,
                     topics.c.fetch_every_s,
+                    topics.c.alerts_enabled,
                     topic_profiles.c.profile,
                     topic_profiles.c.description,
                 )
@@ -166,6 +178,7 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
     topic_configs: list[TopicConfig] = []
     owners: dict[str, str] = {}
     versions: dict[str, int] = {}
+    alerts_on: set[str] = set()
     for r in rows:
         tid, version = r["id"], r["active_profile_version"]
         try:
@@ -196,6 +209,8 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
         topic_configs.append(cfg)
         owners[tid] = owner
         versions[tid] = version
+        if r["alerts_enabled"]:
+            alerts_on.add(tid)
 
     tenant_ids = list(dict.fromkeys(owners.values()))
     channel_rows = (
@@ -232,9 +247,25 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
         except Exception:
             log.exception("registry_channel_skipped", user_id=str(user_id), kind=kind)
 
+    user_budgets: dict[str, float] = {}
+    owner_ids = [UUID(o) for o in dict.fromkeys(owners.values())]
+    if owner_ids:
+        budget_rows = await conn.execute(
+            select(users.c.id, users.c.llm_daily_budget_usd).where(users.c.id.in_(owner_ids))
+        )
+        user_budgets = {str(uid): float(b) for uid, b in budget_rows.all() if b is not None}
+
     tenants = [TenantConfig(id=t, alert_channels=alert_channels.get(t, [])) for t in tenant_ids]
     config = TopicsConfig(tenants=tenants, topics=topic_configs, provider_limits=dict(limits))
-    return _Snapshot(config, owners, versions, authorities, addresses)
+    return _Snapshot(
+        config,
+        owners,
+        versions,
+        authorities,
+        addresses,
+        frozenset(alerts_on),
+        user_budgets,
+    )
 
 
 class TopicRegistry:
@@ -269,6 +300,14 @@ class TopicRegistry:
     def profile_version(self, topic_id: str) -> int | None:
         return self._snap.versions.get(topic_id)
 
+    def alerts_enabled(self, topic_id: str) -> bool:
+        """`topics.alerts_enabled` of an active topic (False when unknown)."""
+        return topic_id in self._snap.alerts_enabled
+
+    def llm_budget_usd(self, owner_id: str) -> float | None:
+        """Daily LLM budget of a topic owner (`users.llm_daily_budget_usd`), None if unknown."""
+        return self._snap.user_budgets.get(owner_id)
+
     def authority_for_domain(self, domain: str) -> str | None:
         return self._snap.authorities.get(domain.lower())
 
@@ -283,6 +322,7 @@ class TopicRegistry:
             async with self._engine.connect() as conn:
                 snap = await _build_snapshot(conn, self._limits)
             self._snap = snap  # atomic swap
+        TOPICS_ACTIVE.set(len(snap.config.topics))
 
     async def start(self) -> None:
         if self._tasks:
@@ -360,3 +400,17 @@ def _s(v: Any) -> str:
 async def publish_topic_event(bus: Any, ev: TopicEvent) -> None:
     """Announce a topic change to every registry instance (broadcast via XREAD)."""
     await bus.publish(streams.TOPICS, ev)
+
+
+def registry_from_settings(engine: AsyncEngine, redis: Redis, settings: Any) -> TopicRegistry:
+    """The registry each service runs: provider limits from the topics file (if present, else
+    the phase-1 defaults) and the static TELEGRAM_CHATS / EMAIL_RECIPIENTS address books."""
+    return TopicRegistry(
+        engine,
+        redis,
+        provider_limits=load_provider_limits(settings.topics_path),
+        static_addresses={
+            "telegram": settings.telegram_chats,
+            "email": settings.email_recipients,
+        },
+    )

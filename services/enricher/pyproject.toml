@@ -12,6 +12,7 @@ dependencies = [
     "httpx",
     "redis",
     "litellm",
+    "sqlalchemy[asyncio]",
 ]
 
 [build-system]

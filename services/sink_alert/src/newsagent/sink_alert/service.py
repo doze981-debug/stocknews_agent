@@ -21,18 +21,25 @@ COOLDOWN_S = 21600
 RATE_WINDOW_S = 3600
 
 
+def _always(_topic_id: str) -> bool:
+    return True
+
+
 class AlertSink:
     def __init__(
         self,
         engine: AsyncEngine,
         redis: Redis,
-        config: TopicsConfig,
+        config_provider: Callable[[], TopicsConfig],
         notifier: Notifier,
         clock: Callable[[], datetime] = utcnow,
+        *,
+        alerts_enabled: Callable[[str], bool] = _always,
     ) -> None:
         self._engine = engine
         self._redis = redis
-        self._config = config
+        self._config = config_provider  # live registry snapshot
+        self._alerts_enabled = alerts_enabled
         self._notifier = notifier
         self._clock = clock
 
@@ -44,9 +51,10 @@ class AlertSink:
                 return
 
         # Resolve config first: an unknown topic/tenant must not consume cooldown or rate budget.
+        config = self._config()
         try:
-            topic = self._config.topic(a.topic_id)
-            channels = self._config.tenant(a.tenant).alert_channels
+            topic = config.topic(a.topic_id)
+            channels = config.tenant(a.tenant).alert_channels
         except KeyError as exc:
             log.error(
                 "alert_unknown_topic_or_tenant",
@@ -55,6 +63,10 @@ class AlertSink:
                 tenant=a.tenant,
                 missing=str(exc),
             )
+            return
+
+        if not self._alerts_enabled(a.topic_id):
+            log.info("alerts_disabled_for_topic", article_id=a.article_id, topic_id=a.topic_id)
             return
 
         cooldown_key = f"alert_cl:{a.topic_id}:{a.cluster_id}"

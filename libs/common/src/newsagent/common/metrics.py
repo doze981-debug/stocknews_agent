@@ -46,3 +46,10 @@ SCHEDULER_TICK_ERRORS = Counter(
     "Scheduler tick steps that failed (rolled back, retried on the next tick)",
     ["kind"],
 )
+SOURCE_FETCH_TOTAL = Counter(
+    "source_fetch",
+    "Catalog source fetches recorded by the ingestor",
+    ["source_id", "status"],  # status: ok, error
+)
+SOURCES_DEGRADED = Gauge("sources_degraded", "Catalog sources currently in status 'degraded'")
+TOPICS_ACTIVE = Gauge("topics_active", "Active topics with a profile in the registry snapshot")

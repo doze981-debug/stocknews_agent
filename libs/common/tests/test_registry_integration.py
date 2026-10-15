@@ -310,3 +310,42 @@ async def test_corrupt_profile_row_skipped(engine, redis, conn):
     await reg.refresh()
     assert [t.id for t in reg.current().topics] == ["t-good"]
     assert reg.owner_of("t-bad") is None
+
+
+async def test_alerts_enabled_and_owner_llm_budget(engine, redis, conn):
+    from newsagent.common.db.schema import topics, users
+    from sqlalchemy import update
+
+    a = await tr.create_user(conn, "a@x.io")
+    b = await tr.create_user(conn, "b@x.io")  # owns nothing
+    await seed_topic(conn, a.id, "t-on")
+    await seed_topic(conn, a.id, "t-off")
+    await conn.execute(update(topics).where(topics.c.id == "t-on").values(alerts_enabled=True))
+    await conn.execute(update(users).where(users.c.id == a.id).values(llm_daily_budget_usd=3.5))
+    await conn.commit()
+    reg = make_registry(engine, redis)
+    await reg.start()
+    try:
+        assert reg.alerts_enabled("t-on") is True
+        assert reg.alerts_enabled("t-off") is False
+        assert reg.alerts_enabled("nope") is False
+        assert reg.llm_budget_usd(str(a.id)) == pytest.approx(3.5)
+        assert reg.llm_budget_usd(str(b.id)) is None
+    finally:
+        await reg.stop()
+
+
+def test_registry_from_settings(tmp_path):
+    from types import SimpleNamespace
+
+    from newsagent.common.registry import registry_from_settings
+
+    settings = SimpleNamespace(
+        topics_path=tmp_path / "absent.yaml",
+        telegram_chats={"me": "1"},
+        email_recipients={"me": "me@x.io"},
+    )
+    reg = registry_from_settings(object(), object(), settings)
+    assert reg.current().provider_limits == DEFAULT_PROVIDER_LIMITS
+    assert dict(reg.addresses("telegram")) == {"me": "1"}
+    assert dict(reg.addresses("email")) == {"me": "me@x.io"}

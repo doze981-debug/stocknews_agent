@@ -8,12 +8,11 @@ from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
 from newsagent.common.netguard import make_http_client
 from newsagent.common.notify import EmailNotifier, MultiNotifier, TelegramNotifier
+from newsagent.common.registry import registry_from_settings
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
-from newsagent.contracts.config import load_topics
 from newsagent.contracts.streams import ALERTS
-from newsagent.plugins.registry import known_provider_names
 from newsagent.sink_alert.service import AlertSink
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -27,12 +26,13 @@ async def main() -> None:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
-    config = load_topics(settings.topics_path, known_provider_names())
+    registry = registry_from_settings(engine, redis, settings)
+    await registry.start()
     http = make_http_client(settings)
     notifier = MultiNotifier(
         {
             "telegram": TelegramNotifier(
-                http, settings.telegram_bot_token, settings.telegram_chats
+                http, settings.telegram_bot_token, registry.addresses("telegram")
             ),
             "email": EmailNotifier(
                 settings.smtp_host,
@@ -40,11 +40,15 @@ async def main() -> None:
                 settings.smtp_user,
                 settings.smtp_password,
                 settings.smtp_from,
-                settings.email_recipients,
+                registry.addresses("email"),
             ),
         }
     )
-    sink = AlertSink(engine, redis, config, notifier)
+    # Address books are live views (static settings + verified DB channels) and the topic
+    # config is read per alert, so registry refreshes apply without a restart.
+    sink = AlertSink(
+        engine, redis, registry.current, notifier, alerts_enabled=registry.alerts_enabled
+    )
     stop = asyncio.Event()
     install_signal_handlers(stop)
     await bus.ensure_group(ALERTS, GROUP)
@@ -61,6 +65,7 @@ async def main() -> None:
         await run_consumer(bus, ALERTS, GROUP, socket.gethostname(), sink.handle, stop=stop)
     finally:
         await health.cleanup()
+        await registry.stop()
         await http.aclose()
         await engine.dispose()
         await redis.aclose()

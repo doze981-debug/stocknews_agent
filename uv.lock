@@ -1839,6 +1839,7 @@ dependencies = [
     { name = "newsagent-plugins" },
     { name = "py3langid" },
     { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "trafilatura" },
 ]
 
@@ -1851,6 +1852,7 @@ requires-dist = [
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "py3langid" },
     { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "trafilatura" },
 ]
 
@@ -1864,6 +1866,7 @@ dependencies = [
     { name = "newsagent-contracts" },
     { name = "newsagent-plugins" },
     { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
 ]
 
@@ -1874,6 +1877,7 @@ requires-dist = [
     { name = "newsagent-contracts", editable = "libs/contracts" },
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "redis" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "structlog" },
 ]
 

@@ -6,19 +6,20 @@ import socket
 
 import structlog
 from newsagent.common.budget import LlmBudget
+from newsagent.common.db.engine import create_engine
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
 from newsagent.common.netguard import make_http_client
+from newsagent.common.registry import registry_from_settings
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
-from newsagent.contracts.config import load_topics
 from newsagent.contracts.streams import RAW
 from newsagent.enricher.cluster import ClusterIndex
 from newsagent.enricher.llm import LlmEnricher
 from newsagent.enricher.service import EnricherService
-from newsagent.plugins.registry import known_provider_names
 from redis.asyncio import Redis
+from sqlalchemy import text
 
 GROUP = "enricher"
 REENRICH_EVERY_S = 600
@@ -47,7 +48,9 @@ async def main() -> None:
     configure_logging("enricher")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)
-    config = load_topics(settings.topics_path, known_provider_names())
+    engine = create_engine(settings.database_url)
+    registry = registry_from_settings(engine, redis, settings)
+    await registry.start()
     http = make_http_client(settings)
     budget = LlmBudget(redis, settings.llm_daily_budget_usd)
     llm = LlmEnricher(
@@ -57,11 +60,29 @@ async def main() -> None:
         budget,
         settings.llm_mock_response,
     )
-    service = EnricherService(bus, redis, config, http, ClusterIndex(redis), llm, budget)
+    service = EnricherService(
+        bus,
+        redis,
+        registry.current,
+        http,
+        ClusterIndex(redis),
+        llm,
+        budget,
+        owner_of=registry.owner_of,
+        user_budget_usd=registry.llm_budget_usd,
+    )
     stop = asyncio.Event()
     install_signal_handlers(stop)
     await bus.ensure_group(RAW, GROUP)
-    health = await start_health_server(settings.health_port, {"redis": redis.ping})
+
+    async def pg_ready() -> bool:
+        async with engine.connect() as c:
+            await c.execute(text("SELECT 1"))
+        return True
+
+    health = await start_health_server(
+        settings.health_port, {"redis": redis.ping, "postgres": pg_ready}
+    )
     reenrich = asyncio.create_task(_reenrich_loop(service, stop))
     try:
         await run_consumer(bus, RAW, GROUP, socket.gethostname(), service.handle_raw, stop=stop)
@@ -71,7 +92,9 @@ async def main() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await reenrich
         await health.cleanup()
+        await registry.stop()
         await http.aclose()
+        await engine.dispose()
         await redis.aclose()
 
 

@@ -81,6 +81,22 @@ async def test_link_before_article_is_fine(engine, conn):
     assert rows == [("t1", T), ("t2", T + timedelta(minutes=5))]
 
 
+async def test_profile_versions_written_and_kept(engine, conn):
+    svc = StoreService(engine)
+    r = raw(topics=("t1",)).model_copy(update={"profile_versions": {"t1": 2}})
+    await svc.handle_enriched(payload(enriched(r)))
+    link = TopicLink(article_id="a1", topic_id="t2", linked_at=T, profile_version=4)
+    await svc.handle_link(link.model_dump(mode="json"))
+    # A redelivered link with another version keeps the first one (COALESCE).
+    await svc.handle_link(link.model_copy(update={"profile_version": 9}).model_dump(mode="json"))
+    rows = (
+        await conn.execute(
+            text("select topic_id, profile_version from article_topics order by topic_id")
+        )
+    ).all()
+    assert rows == [("t1", 2), ("t2", 4)]
+
+
 async def test_reenrich_adds_version_keeps_cluster(engine, conn):
     svc = StoreService(engine)
     r = raw()

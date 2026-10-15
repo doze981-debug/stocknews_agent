@@ -3,17 +3,19 @@
 import asyncio
 import socket
 
+from newsagent.common.db.engine import create_engine
 from newsagent.common.health import start_health_server
 from newsagent.common.logging import configure_logging
 from newsagent.common.netguard import make_http_client
+from newsagent.common.registry import registry_from_settings
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
-from newsagent.contracts.config import load_topics
 from newsagent.contracts.streams import JOBS
 from newsagent.ingestor.service import Ingestor
-from newsagent.plugins.registry import known_provider_names, load_providers
+from newsagent.plugins.registry import load_providers
 from redis.asyncio import Redis
+from sqlalchemy import text
 
 GROUP = "ingestor"
 
@@ -23,19 +25,41 @@ async def main() -> None:
     configure_logging("ingestor")
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     bus = RedisStreamsBus(redis)
-    config = load_topics(settings.topics_path, known_provider_names())
+    engine = create_engine(settings.database_url)
+    registry = registry_from_settings(engine, redis, settings)
+    await registry.start()
+    # One instance per provider for the whole process: per-instance rate gates (e.g. the
+    # scholar provider's arXiv gate) only work if the instance is reused across jobs.
     providers = {name: cls() for name, cls in load_providers().items()}
     http = make_http_client(settings)
-    ingestor = Ingestor(bus, redis, config, providers, http)
+    ingestor = Ingestor(
+        bus,
+        redis,
+        registry.current,
+        providers,
+        http,
+        engine,
+        profile_version=registry.profile_version,
+    )
     stop = asyncio.Event()
     install_signal_handlers(stop)
     await bus.ensure_group(JOBS, GROUP)
-    health = await start_health_server(settings.health_port, {"redis": redis.ping})
+
+    async def pg_ready() -> bool:
+        async with engine.connect() as c:
+            await c.execute(text("SELECT 1"))
+        return True
+
+    health = await start_health_server(
+        settings.health_port, {"redis": redis.ping, "postgres": pg_ready}
+    )
     try:
         await run_consumer(bus, JOBS, GROUP, socket.gethostname(), ingestor.handle_job, stop=stop)
     finally:
         await health.cleanup()
+        await registry.stop()
         await http.aclose()
+        await engine.dispose()
         await redis.aclose()
 
 

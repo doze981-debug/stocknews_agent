@@ -31,5 +31,16 @@ class StoreService:
         link = TopicLink.model_validate(payload)
         bind_context(article_id=link.article_id)
         async with self._engine.begin() as conn:
-            await repo.add_article_topic(conn, link.article_id, link.topic_id, link.linked_at)
-        log.info("link_stored", article_id=link.article_id, topic_id=link.topic_id)
+            await repo.add_article_topic(
+                conn,
+                link.article_id,
+                link.topic_id,
+                link.linked_at,
+                profile_version=link.profile_version,
+            )
+        log.info(
+            "link_stored",
+            article_id=link.article_id,
+            topic_id=link.topic_id,
+            profile_version=link.profile_version,
+        )

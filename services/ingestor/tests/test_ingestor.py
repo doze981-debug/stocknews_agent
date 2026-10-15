@@ -82,7 +82,7 @@ async def http():
 @pytest.fixture
 def make(bus, redis, http):
     def _make(_bus, _redis, config, provider) -> Ingestor:
-        return Ingestor(_bus, _redis, config, {"fake": provider}, http, clock=lambda: NOW)
+        return Ingestor(_bus, _redis, lambda: config, {"fake": provider}, http, clock=lambda: NOW)
 
     return _make
 

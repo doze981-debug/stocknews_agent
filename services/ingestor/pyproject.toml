@@ -10,6 +10,7 @@ dependencies = [
     "httpx",
     "redis",
     "structlog",
+    "sqlalchemy[asyncio]",
 ]
 
 [build-system]
