@@ -25,7 +25,7 @@ TITLES = [
 ]
 DEADLINE_S = 60
 ALERT_PREFIX = "Alert e2e:"
-DIGEST_PREFIX = "News digest e2e"
+DIGEST_PREFIX = "[newsagent] "  # reporter subject; scenario rewritten by Task 14
 
 
 def poll[T](
@@ -80,8 +80,8 @@ def test_pipeline_end_to_end():
         [
             "docker", "compose",
             "-f", "deploy/compose.yml", "-f", "deploy/compose.e2e.yml",
-            "exec", "-T", "sink_digest",
-            "python", "-m", "newsagent.sink_digest", "--once", "--tenant", "e2e",
+            "exec", "-T", "reporter",
+            "python", "-m", "newsagent.reporter", "--once", "--topic", "e2e",
         ],
         check=False,
         cwd=ROOT,

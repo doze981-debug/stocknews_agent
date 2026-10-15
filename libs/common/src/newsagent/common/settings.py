@@ -41,9 +41,6 @@ class Settings(BaseSettings):
     # (JSON list, e.g. NETGUARD_ALLOW_HOSTS='["mailpit"]'; ignored unless ENV=dev).
     http_max_bytes: int = 5_000_000
     netguard_allow_hosts: list[str] = []
-    digest_output_dir: Path = Path("/data/digests")
-    # Digest windows end this many minutes before "now" so late ingestions/enrichments settle.
-    digest_lag_minutes: int = 15
     health_port: int = 8080
     # Topic manager
     admin_api_key: str = ""  # bootstraps the admin user when no user exists
@@ -51,6 +48,8 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8080"
     sec_user_agent: str = ""  # SEC EDGAR requires a descriptive User-Agent with contact
     crossref_mailto: str = ""
+    # Report windows end this many minutes before the scheduled time, so late ingestions and
+    # enrichments settle before the cut-off (spec 6.4).
     report_lag_minutes: int = 15
     llm_est_cost_per_call_usd: float = 0.002
 

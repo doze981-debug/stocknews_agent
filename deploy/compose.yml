@@ -94,12 +94,9 @@ services:
     <<: *app
     command: python -m newsagent.sink_alert
 
-  sink_digest:
+  reporter:
     <<: *app
-    command: python -m newsagent.sink_digest
-    volumes:
-      - *config-mount
-      - digests:/data/digests
+    command: python -m newsagent.reporter
 
   prometheus:
     image: prom/prometheus:v2.54.1
@@ -124,4 +121,3 @@ services:
 volumes:
   pgdata:
   redisdata:
-  digests:

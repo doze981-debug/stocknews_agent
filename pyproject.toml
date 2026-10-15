@@ -36,7 +36,7 @@ newsagent-enricher = { workspace = true }
 newsagent-store = { workspace = true }
 newsagent-api = { workspace = true }
 newsagent-sink-alert = { workspace = true }
-newsagent-sink-digest = { workspace = true }
+newsagent-reporter = { workspace = true }
 newsagent-admin = { workspace = true }
 newsagent-profiler = { workspace = true }
 

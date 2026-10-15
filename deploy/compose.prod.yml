@@ -16,7 +16,7 @@ services:
   enricher: *python-service
   store: *python-service
   sink_alert: *python-service
-  sink_digest: *python-service
+  reporter: *python-service
 
   api:
     <<: *python-service

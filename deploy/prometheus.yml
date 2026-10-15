@@ -12,4 +12,4 @@ scrape_configs:
           - store:8080
           - api:8080
           - sink_alert:8080
-          - sink_digest:8080
+          - reporter:8080

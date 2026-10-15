@@ -1,0 +1,20 @@
+# {{ subject }}
+
+Periodo: {{ window_start.strftime("%Y-%m-%d %H:%M") }} – {{ window_end.strftime("%Y-%m-%d %H:%M") }} UTC
+{% if summary %}
+
+{{ summary }}
+{% endif %}
+{% for s in sections %}
+
+## {{ s.title }}
+
+{% for i in s["items"] %}
+{{ i.n }}. [{{ i.title }}]({{ i.url }}) — {{ i.source_domain }}{% if i.n_sources > 1 %} — {{ i.n_sources }} fonti{% endif %}
+
+{% endfor %}
+{% endfor %}
+{% if not sections %}
+
+Nessun nuovo elemento nel periodo.
+{% endif %}

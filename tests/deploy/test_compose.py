@@ -8,7 +8,7 @@ import yaml
 from newsagent.common.settings import Settings
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
-SERVICES = ["scheduler", "ingestor", "enricher", "store", "api", "sink_alert", "sink_digest"]
+SERVICES = ["scheduler", "ingestor", "enricher", "store", "api", "sink_alert", "reporter"]
 
 
 class _Loader(yaml.SafeLoader):
@@ -93,9 +93,9 @@ def test_app_services_have_stop_grace_period(base):
         assert base["services"][svc]["stop_grace_period"] == "60s", svc
 
 
-def test_e2e_disables_digest_lag():
+def test_e2e_disables_report_lag():
     e2e = load("compose.e2e.yml")
-    assert str(e2e["x-e2e-env"]["DIGEST_LAG_MINUTES"]) == "0"
+    assert str(e2e["x-e2e-env"]["REPORT_LAG_MINUTES"]) == "0"
 
 
 def test_redis_aof_and_version(base):
@@ -114,12 +114,10 @@ def test_postgres_healthcheck_and_volume(base):
     assert p["volumes"]
 
 
-def test_digest_volume_and_rsshub(base):
-    assert any(
-        v.startswith("digests:/data/digests") for v in base["services"]["sink_digest"]["volumes"]
-    )
+def test_volumes_and_rsshub(base):
+    assert "sink_digest" not in base["services"]  # replaced by the reporter
     assert base["services"]["rsshub"]["image"].startswith("${RSSHUB_IMAGE:-diygod/rsshub:")
-    assert {"pgdata", "redisdata", "digests"} <= set(base["volumes"])
+    assert {"pgdata", "redisdata"} <= set(base["volumes"])
 
 
 def test_observability_profile(base):

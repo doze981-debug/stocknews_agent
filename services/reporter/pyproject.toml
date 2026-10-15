@@ -1,14 +1,12 @@
 [project]
-name = "newsagent-sink-digest"
+name = "newsagent-reporter"
 version = "0.1.0"
-description = "Digest sink: scheduled per-tenant Markdown/HTML digest with optional LLM summaries"
+description = "Reporter: per-topic periodic reports (ranked new items, LLM summary, feedback links)"
 requires-python = ">=3.12"
 dependencies = [
     "newsagent-contracts",
     "newsagent-common",
-    "newsagent-plugins",
     "newsagent-enricher",
-    "apscheduler>=3.10,<4",
     "httpx",
     "jinja2",
     "redis",
@@ -26,5 +24,4 @@ packages = ["src/newsagent"]
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
-newsagent-plugins = { workspace = true }
 newsagent-enricher = { workspace = true }

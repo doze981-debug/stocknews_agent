@@ -53,3 +53,13 @@ SOURCE_FETCH_TOTAL = Counter(
 )
 SOURCES_DEGRADED = Gauge("sources_degraded", "Catalog sources currently in status 'degraded'")
 TOPICS_ACTIVE = Gauge("topics_active", "Active topics with a profile in the registry snapshot")
+REPORTS_TOTAL = Counter(
+    "reports",
+    "Topic reports persisted by the reporter, by final status",
+    ["status"],  # sent, empty, failed
+)
+REPORT_ITEMS = Histogram(
+    "report_items",
+    "Items per persisted topic report",
+    buckets=(0, 1, 3, 5, 10, 15, 20, 25),
+)
