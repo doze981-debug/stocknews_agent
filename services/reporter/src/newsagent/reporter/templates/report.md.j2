@@ -10,7 +10,7 @@ Periodo: {{ window_start.strftime("%Y-%m-%d %H:%M") }} – {{ window_end.strftim
 ## {{ s.title }}
 
 {% for i in s["items"] %}
-{{ i.n }}. [{{ i.title }}]({{ i.url }}) — {{ i.source_domain }}{% if i.n_sources > 1 %} — {{ i.n_sources }} fonti{% endif %}
+{{ i.n }}. {% if i.safe_url %}[{{ i.title | md_text }}]({{ i.url | md_url }}){% else %}{{ i.title | md_text }}{% endif %} — {{ i.source_domain }}{% if i.n_sources > 1 %} — {{ i.n_sources }} fonti{% endif %}
 
 {% endfor %}
 {% endfor %}

@@ -2,14 +2,17 @@
 summary, signed feedback links, delivered to the owner's verified channels.
 
 Window: `(last_report_window_end or topic.created_at, scheduled_at − report_lag]`, never
-rounded, so consecutive reports are contiguous with no gap or overlap. The report row and the
-new `last_report_window_end` are written in ONE transaction, under a row lock on the topic that
-re-checks the window start: a redelivered or concurrent request for the same window persists
-nothing and sends nothing (delivery is at most once per report).
+rounded, so consecutive reports are contiguous with no gap or overlap. Each request is handled
+under a per-topic advisory lock. The report row (status `pending`) and the new
+`last_report_window_end` are written in ONE transaction; delivery then finalizes the status
+(sent/empty/failed). A redelivered request finds the window covered and resends the report only
+while it is still `pending` (at-least-once delivery, never resent once finalized).
 """
 
 import asyncio
-from collections.abc import Callable
+import re
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,12 +42,13 @@ from newsagent.reporter.ranking import (
     split_for_telegram,
     validate_summary,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 log = structlog.get_logger()
 
 PROMPT_NAME = "report_v1.md"
+PENDING = "pending"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 QUERY_LIMIT = 500
 MAX_ITEMS = 25
@@ -95,8 +99,29 @@ class _Item:
 def _environments() -> tuple[Environment, Environment]:
     loader = FileSystemLoader(str(TEMPLATES_DIR))
     md = Environment(loader=loader, autoescape=False, trim_blocks=True, lstrip_blocks=True)
+    md.filters["md_text"] = md_text
+    md.filters["md_url"] = md_url
     html = Environment(loader=loader, autoescape=True, trim_blocks=True, lstrip_blocks=True)
     return md, html
+
+
+_MD_SPECIAL_RE = re.compile(r"([\\\[\]()])")
+
+
+def md_text(value: str) -> str:
+    """Escape the characters that would break a markdown link label: \\ [ ] ( )."""
+    return _MD_SPECIAL_RE.sub(r"\\\1", value)
+
+
+def md_url(value: str) -> str:
+    """Percent-encode the characters that would end a markdown link target."""
+    return value.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def prompt_safe(value: str) -> str:
+    """Untrusted text interpolated inside a delimited prompt block (spec 7.4): angle brackets
+    are replaced so it can never close (or open) a <subject>/<items> block."""
+    return value.replace("<", "‹").replace(">", "›")
 
 
 def _strip_www(domain: str) -> str:
@@ -140,29 +165,75 @@ class Reporter:
     # ------------------------------------------------------------------ entry points
 
     async def handle(self, payload: dict) -> None:
-        """Consume one ReportRequest. Malformed payloads raise ValidationError (-> DLQ)."""
+        """Consume one ReportRequest. Malformed payloads raise ValidationError (-> DLQ).
+
+        At-least-once delivery: the report is committed as `pending` together with the new
+        `last_report_window_end`, then delivered and finalized (sent/empty/failed). If the
+        process dies in between, the redelivered request finds the `pending` report of the
+        last window and delivers it; a finalized report is never resent.
+        """
         req = ReportRequest.model_validate(payload)
         bind_context(topic_id=req.topic_id)
-        built = await self._build(req.topic_id, req.scheduled_at)
-        if built is None:
-            return
-        report, topic = built
-        status = await self._deliver(report, topic)
-        REPORTS_TOTAL.labels(status).inc()
-        REPORT_ITEMS.observe(report.n_items)
+        async with self._topic_lock(req.topic_id):
+            state = await self._load(req.topic_id, req.scheduled_at)
+            if state is None:
+                return
+            topic, start, end, pending = state
+            if pending is not None:
+                log.info("report_redeliver_pending", report_id=str(pending.id))
+                await self._finalize(pending, topic)
+            if end <= start:
+                log.info(
+                    "report_window_already_covered",
+                    topic_id=topic.id,
+                    window_start=start.isoformat(),
+                    window_end=end.isoformat(),
+                )
+                return
+            report = await self._build(topic, start, end)
+            if report is not None:
+                await self._finalize(report, topic)
 
     async def build(self, topic_id: str, scheduled_at: datetime) -> tr.ReportRow | None:
-        """Select, rank, summarize, render and persist the report (no delivery). None when
-        there is nothing to do: unknown/inactive topic, empty or already reported window."""
-        built = await self._build(topic_id, scheduled_at)
-        return built[0] if built else None
+        """Select, rank, summarize, render and persist the report as `pending` (no delivery).
+        None when there is nothing to do: unknown/inactive topic or already reported window."""
+        async with self._topic_lock(topic_id):
+            state = await self._load(topic_id, scheduled_at)
+            if state is None:
+                return None
+            topic, start, end, _ = state
+            if end <= start:
+                return None
+            return await self._build(topic, start, end)
 
     # ------------------------------------------------------------------ build
 
-    async def _build(
+    @asynccontextmanager
+    async def _topic_lock(self, topic_id: str) -> AsyncIterator[None]:
+        """Session advisory lock per topic, held for the whole build + delivery: concurrent
+        duplicates of a request wait here, then see the window covered (no double LLM cost,
+        no double send). A crashed holder's connection dies and releases the lock."""
+        async with self._engine.connect() as conn:
+            key = {"k": f"reporter:{topic_id}"}
+            await conn.execute(text("SELECT pg_advisory_lock(hashtextextended(:k, 0))"), key)
+            await conn.commit()
+            try:
+                yield
+            finally:
+                try:
+                    await conn.execute(
+                        text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))"), key
+                    )
+                    await conn.commit()
+                except BaseException:
+                    # Drop the connection so the server releases the lock with the session.
+                    await conn.invalidate()
+                    raise
+
+    async def _load(
         self, topic_id: str, scheduled_at: datetime
-    ) -> tuple[tr.ReportRow, tr.TopicRow] | None:
-        now = self._clock()
+    ) -> tuple[tr.TopicRow, datetime, datetime, tr.ReportRow | None] | None:
+        """Topic, window and the last window's report if still `pending`; None if inactive."""
         async with self._engine.connect() as conn:
             topic = await tr.get_topic(conn, topic_id, owner_id=None)  # internal service read
             if topic is None:
@@ -171,16 +242,30 @@ class Reporter:
             if topic.status != "active":
                 log.info("report_skipped_inactive", topic_id=topic_id, status=topic.status)
                 return None
-            start = topic.last_report_window_end or topic.created_at
-            end = scheduled_at - self._lag
-            if end <= start:
-                log.info(
-                    "report_window_already_covered",
-                    topic_id=topic_id,
-                    window_start=start.isoformat(),
-                    window_end=end.isoformat(),
+            pending = None
+            if topic.last_report_window_end is not None:
+                row = (
+                    (
+                        await conn.execute(
+                            select(*reports.c).where(
+                                reports.c.topic_id == topic.id,
+                                reports.c.window_end == topic.last_report_window_end,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
-                return None
+                if row is not None and row["status"] == PENDING:
+                    pending = tr.ReportRow.model_validate(dict(row))
+        start = topic.last_report_window_end or topic.created_at
+        return topic, start, scheduled_at - self._lag, pending
+
+    async def _build(
+        self, topic: tr.TopicRow, start: datetime, end: datetime
+    ) -> tr.ReportRow | None:
+        now = self._clock()
+        async with self._engine.connect() as conn:
             items = await self._select(conn, topic, start, end, now)
             owner_daily = await self._owner_daily_budget(conn, topic)
 
@@ -205,7 +290,7 @@ class Reporter:
             owner_id=topic.owner_id,
             window_start=start,
             window_end=end,
-            status="sent" if items else "empty",
+            status=PENDING,
             n_items=len(items),
             summary=summary,
             content_md=content_md,
@@ -215,6 +300,8 @@ class Reporter:
         rows = [(i.n, i.article_id, i.score, i.section) for i in items]
 
         async with self._engine.begin() as conn:
+            # Re-check under the row lock: the topic may have been paused or its window moved
+            # (e.g. by an API change) while the summary was being generated.
             locked = await tr.lock_topic(conn, topic.id, owner_id=None)
             if (
                 locked is None
@@ -227,15 +314,6 @@ class Reporter:
                 log.info("report_exists", topic_id=topic.id, window_end=end.isoformat())
                 return None
             await tr.update_topic(conn, topic.id, last_report_window_end=end)
-            await tr.add_topic_run(
-                conn,
-                topic.id,
-                "report",
-                now,
-                self._clock(),
-                report.status,
-                {"report_id": str(report.id), "n_items": report.n_items},
-            )
         bind_context(report_id=str(report.id))
         log.info(
             "report_built",
@@ -246,7 +324,7 @@ class Reporter:
             window_end=end.isoformat(),
             summary=summary is not None,
         )
-        return report, topic
+        return report
 
     async def _select(
         self,
@@ -378,15 +456,15 @@ class Reporter:
         if user_budget is not None and not await user_budget.allows("normal"):
             log.info("report_summary_skipped_budget", topic_id=topic.id, scope="user")
             return None
-        # format_map substitutes values verbatim, so untrusted braces need no escaping.
+        # format_map substitutes values verbatim, so untrusted braces need no escaping; angle
+        # brackets are neutralised by prompt_safe so no value can break out of its block.
         lines = [
-            f"[{i.n}] {i.title} — {i.summary[:SUMMARY_SNIPPET]}"
-            if i.summary
-            else f"[{i.n}] {i.title}"
+            f"[{i.n}] {prompt_safe(i.title)}"
+            + (f" — {prompt_safe(i.summary[:SUMMARY_SNIPPET])}" if i.summary else "")
             for i in items
         ]
         variables = {
-            "topic": topic.subject,
+            "topic": prompt_safe(topic.subject),
             "window": f"{start:%Y-%m-%d %H:%M} – {end:%Y-%m-%d %H:%M} UTC",
             "items": "\n".join(lines),
         }
@@ -434,14 +512,35 @@ class Reporter:
                     await self._registry.refresh()  # topic just activated: snapshot is stale
         return []
 
-    async def _deliver(self, report: tr.ReportRow, topic: tr.TopicRow) -> str:
-        """Send the persisted report; returns its final status."""
+    async def _finalize(self, report: tr.ReportRow, topic: tr.TopicRow) -> str:
+        """Deliver a `pending` report and record its final status; returns it."""
+        started = self._clock()
+        status, error = await self._deliver(report, topic)
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                reports.update()
+                .where(reports.c.id == report.id, reports.c.status == PENDING)
+                .values(status=status)
+            )
+            stats: dict[str, Any] = {"report_id": str(report.id), "n_items": report.n_items}
+            if error:
+                stats["error"] = error
+            await tr.add_topic_run(conn, topic.id, "report", started, self._clock(), status, stats)
+        REPORTS_TOTAL.labels(status).inc()
+        REPORT_ITEMS.observe(report.n_items)
+        return status
+
+    async def _deliver(self, report: tr.ReportRow, topic: tr.TopicRow) -> tuple[str, str | None]:
+        """Send the report; returns (final status, error)."""
+        base = "sent" if report.n_items else "empty"
         if report.n_items == 0 and not topic.send_empty_reports:
-            return report.status
+            return base, None
         channels = await self._channels(str(topic.owner_id))
         if not channels:
-            log.warning("report_no_channels", topic_id=topic.id, report_id=str(report.id))
-            return report.status
+            if report.n_items == 0:
+                return base, None
+            log.error("report_no_channels", topic_id=topic.id, report_id=str(report.id))
+            return "failed", "no_verified_channels"
         subject = (
             f"[newsagent] {topic.subject[:SUBJECT_CHARS]} — {report.window_end:%Y-%m-%d %H:%M}"
         )
@@ -463,13 +562,9 @@ class Reporter:
             except Exception:
                 failed += 1
                 log.exception("report_delivery_failed", channel=channel, report_id=str(report.id))
-        if failed and not delivered:
-            async with self._engine.begin() as conn:
-                await conn.execute(
-                    reports.update().where(reports.c.id == report.id).values(status="failed")
-                )
+        if not delivered:
             log.error("report_failed", topic_id=topic.id, report_id=str(report.id))
-            return "failed"
+            return "failed", "delivery_failed" if failed else "no_verified_channels"
         log.info(
             "report_sent",
             topic_id=topic.id,
@@ -477,4 +572,4 @@ class Reporter:
             delivered=delivered,
             failed=failed,
         )
-        return report.status
+        return base, None

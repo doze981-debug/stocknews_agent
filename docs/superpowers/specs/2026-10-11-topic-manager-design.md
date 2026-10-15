@@ -150,7 +150,7 @@ topic_runs (topic_id text, kind text, started_at timestamptz, finished_at timest
 reports (
   id uuid primary key, topic_id text not null, owner_id uuid not null,
   window_start timestamptz not null, window_end timestamptz not null,
-  status text not null,                          -- 'sent' | 'empty' | 'failed'
+  status text not null,                          -- 'pending' | 'sent' | 'empty' | 'failed'
   n_items int not null, summary text, content_md text, content_html text,
   created_at timestamptz not null,
   unique (topic_id, window_end)
