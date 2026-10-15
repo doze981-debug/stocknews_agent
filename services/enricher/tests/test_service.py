@@ -415,3 +415,79 @@ async def test_unknown_owner_only_global_budget(bus, redis, config, http, prompt
     assert llm.calls == 1
     assert await budget.spent() == pytest.approx(0.1)
     assert await redis.keys("llm_cost:*") == [f"llm_cost:{NOW:%Y-%m-%d}"]
+
+
+def _two_normal_owners() -> TopicsConfig:
+    tenant = TenantConfig.model_validate({"id": "x", "alert_channels": []})
+    return TopicsConfig(
+        tenants=[tenant], topics=[_topic("fed", "fomc"), _topic("other", "oilprice")]
+    )
+
+
+@respx.mock
+async def test_exhausted_lead_owner_does_not_block_other_tenant(
+    bus, redis, http, prompt, monkeypatch
+):
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_: 0.25)
+    respx.get(url__regex=r"https://example\.com/.*").respond(404)
+    svc, llm, budget = make_live(
+        bus,
+        redis,
+        Live(_two_normal_owners()),
+        http,
+        prompt,
+        owners={"fed": "u1", "other": "u2"},
+        user_budgets={"u1": 1.0, "u2": 5.0},
+    )
+    await LlmBudget(redis, 1.0, clock=lambda: NOW, scope="u1").add(1.0)
+    await svc.handle_raw(raw("m1", title="fomc and oilprice").model_dump(mode="json"))
+    assert llm.topics == [["other"]]  # u1's topic dropped, u2's still enriched
+    (ev,) = bus.on(ENRICHED)
+    assert ev.relevance == {"other": 0.9}
+    assert await LlmBudget(redis, 5.0, clock=lambda: NOW, scope="u2").spent() == 0.25
+    assert await LlmBudget(redis, 1.0, clock=lambda: NOW, scope="u1").spent() == 1.0
+    assert await budget.spent() == pytest.approx(0.25)
+    assert await redis.llen(REENRICH_QUEUE) == 0  # phase-1: budget-skipped is not queued
+
+
+async def test_reenrich_user_exhausted_item_does_not_block_queue(bus, redis, http, prompt):
+    svc, llm, _ = make_live(
+        bus,
+        redis,
+        Live(_two_normal_owners()),
+        http,
+        prompt,
+        owners={"fed": "u1", "other": "u2"},
+        user_budgets={"u1": 1.0, "u2": 5.0},
+    )
+    await LlmBudget(redis, 1.0, clock=lambda: NOW, scope="u1").add(1.0)
+    # rpop serves the oldest first: q1 (owner u1, exhausted), then q2 (owner u2).
+    await redis.lpush(REENRICH_QUEUE, raw("q1", title="fomc news").model_dump_json())
+    await redis.lpush(REENRICH_QUEUE, raw("q2", title="oilprice news").model_dump_json())
+    assert await svc.process_reenrich(max_items=2) == 1
+    assert llm.topics == [["other"]]
+    assert [e.raw.article_id for e in bus.on(ENRICHED)] == ["q2"]
+    assert await redis.llen(REENRICH_QUEUE) == 1
+    left = RawArticle.model_validate_json(await redis.rpop(REENRICH_QUEUE))
+    assert left.article_id == "q1"
+
+
+async def test_reenrich_global_exhaustion_still_stops(bus, redis, http, prompt):
+    svc, llm, budget = make_live(
+        bus,
+        redis,
+        Live(_two_normal_owners()),
+        http,
+        prompt,
+        owners={"fed": "u1", "other": "u2"},
+        user_budgets={"u1": 5.0, "u2": 5.0},
+        daily=1.0,
+    )
+    await budget.add(1.0)
+    await redis.lpush(REENRICH_QUEUE, raw("g1", title="fomc news").model_dump_json())
+    await redis.lpush(REENRICH_QUEUE, raw("g2", title="oilprice news").model_dump_json())
+    assert await svc.process_reenrich() == 0
+    assert llm.calls == 0
+    assert RawArticle.model_validate_json(await redis.rpop(REENRICH_QUEUE)).article_id == "g1"

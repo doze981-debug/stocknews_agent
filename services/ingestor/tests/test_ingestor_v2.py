@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 import fakeredis
 import httpx
 import pytest
+import structlog
+import structlog.testing
 from newsagent.common.db import topics_repo as tr
 from newsagent.common.metrics import SOURCE_FETCH_TOTAL
 from newsagent.contracts.config import TenantConfig, TopicConfig, TopicsConfig
@@ -254,14 +256,45 @@ async def test_source_fetch_recorded_ok_and_error(engine, conn, fredis, http):
     assert SOURCE_FETCH_TOTAL.labels("s1", "ok")._value.get() - ok_before == 1
     assert SOURCE_FETCH_TOTAL.labels("s1", "error")._value.get() - err_before == 1
 
-    # Unknown source (deleted from the catalog): recording fails softly, the job is acked.
-    await good_ing.handle_job(v2(["t1"], source_id="ghost"))
     # Five consecutive failures degrade the source (breaker reset so every job fetches).
-    for _ in range(4):
-        await fredis.delete("cb:fake:fails", "cb:fake:open_until")
-        await bad_ing.handle_job(v2(["t1"]))
+    # The 6th failure keeps it degraded: logged only on the transition.
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(5):
+            await fredis.delete("cb:fake:fails", "cb:fake:open_until")
+            await bad_ing.handle_job(v2(["t1"]))
+    assert [e["event"] for e in logs].count("source_degraded") == 1
     status = (await conn.execute(text("select status from sources where id='s1'"))).scalar_one()
     assert status == "degraded"
+
+
+@pytest.mark.integration
+async def test_unknown_source_not_recorded_but_items_published(engine, conn, fredis, http):
+    bus = FakeBus()
+    before = SOURCE_FETCH_TOTAL.labels("unknown", "ok")._value.get()
+    provider = FakeProvider([item("https://example.com/fresh", "Fresh")])
+    ing = make(fredis, http, provider, _config("t1"), bus=bus, engine=engine)
+    await ing.handle_job(v2(["t1"], source_id="ghost"))  # deleted from the catalog
+    assert [r.title for r in bus.on(RAW)] == ["Fresh"]
+    assert await _fetch_rows(conn, "ghost") == []
+    assert SOURCE_FETCH_TOTAL.labels("unknown", "ok")._value.get() - before == 1
+    assert ("ghost", "ok") not in {
+        tuple(s.labels.values()) for m in SOURCE_FETCH_TOTAL.collect() for s in m.samples
+    }
+
+
+class BrokenEngine:
+    def begin(self):
+        raise ConnectionError("db down")
+
+
+async def test_db_error_while_recording_is_swallowed(fredis, http):
+    bus = FakeBus()
+    before = SOURCE_FETCH_TOTAL.labels("unknown", "ok")._value.get()
+    provider = FakeProvider([item("https://example.com/c", "C")])
+    ing = make(fredis, http, provider, _config("t1"), bus=bus, engine=BrokenEngine())
+    await ing.handle_job(v2(["t1"], source_id="s1"))  # no raise: the job is acked
+    assert [r.title for r in bus.on(RAW)] == ["C"]
+    assert SOURCE_FETCH_TOTAL.labels("unknown", "ok")._value.get() - before == 1
 
 
 @pytest.mark.integration

@@ -50,7 +50,6 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     registry = registry_from_settings(engine, redis, settings)
-    await registry.start()
     http = make_http_client(settings)
     budget = LlmBudget(redis, settings.llm_daily_budget_usd)
     llm = LlmEnricher(
@@ -85,6 +84,7 @@ async def main() -> None:
     )
     reenrich = asyncio.create_task(_reenrich_loop(service, stop))
     try:
+        await registry.start()  # inside try: a failed start still cleans up
         await run_consumer(bus, RAW, GROUP, socket.gethostname(), service.handle_raw, stop=stop)
     finally:
         stop.set()

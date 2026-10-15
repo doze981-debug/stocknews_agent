@@ -27,7 +27,6 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     registry = registry_from_settings(engine, redis, settings)
-    await registry.start()
     http = make_http_client(settings)
     notifier = MultiNotifier(
         {
@@ -62,6 +61,7 @@ async def main() -> None:
         settings.health_port, {"redis": redis.ping, "postgres": pg_ready}
     )
     try:
+        await registry.start()  # inside try: a failed start still cleans up
         await run_consumer(bus, ALERTS, GROUP, socket.gethostname(), sink.handle, stop=stop)
     finally:
         await health.cleanup()

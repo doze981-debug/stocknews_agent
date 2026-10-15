@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 SEEN_TTL_S = 7 * 24 * 3600
 MAX_ERROR_CHARS = 500
+UNKNOWN_SOURCE = "unknown"  # metric label for source ids absent from the catalog
 
 log = structlog.get_logger(__name__)
 
@@ -140,14 +141,29 @@ class Ingestor:
     async def _record(
         self, job: FetchJobV2, started: datetime, status: str, n_items: int, error: str | None
     ) -> None:
-        """Source health bookkeeping (best effort: it never fails or retries the job)."""
+        """Source health bookkeeping (best effort: it never fails or retries the job).
+
+        The metric is labelled with the source id only once the source is known to exist in
+        the catalog (otherwise "unknown"), so stale or bogus ids cannot grow its cardinality.
+        """
         if job.source_id is None:
             return
-        SOURCE_FETCH_TOTAL.labels(job.source_id, status).inc()
-        if self._engine is None:
-            return
+        label = UNKNOWN_SOURCE
         try:
+            if self._engine is None:
+                return
             async with self._engine.begin() as conn:
+                previous = (
+                    await conn.execute(
+                        select(sources.c.status)
+                        .where(sources.c.id == job.source_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if previous is None:
+                    log.warning("source_fetch_unknown_source", source_id=job.source_id)
+                    return
+                label = job.source_id
                 new_status = await topics_repo.record_source_fetch(
                     conn, job.source_id, started, self._clock(), status, n_items, error
                 )
@@ -159,12 +175,12 @@ class Ingestor:
                     )
                 ).scalar_one()
             SOURCES_DEGRADED.set(degraded)
-            if new_status == "degraded":
+            if new_status == "degraded" and previous != "degraded":
                 log.warning("source_degraded", source_id=job.source_id, status=status)
-        except LookupError:
-            log.warning("source_fetch_unknown_source", source_id=job.source_id)
         except Exception:
             log.exception("source_fetch_record_failed", source_id=job.source_id)
+        finally:
+            SOURCE_FETCH_TOTAL.labels(label, status).inc()
 
     async def _process_item(
         self, job: FetchJobV2, topic_ids: list[str], versions: dict[str, int], item: ProviderItem

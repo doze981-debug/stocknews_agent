@@ -27,7 +27,6 @@ async def main() -> None:
     bus = RedisStreamsBus(redis)
     engine = create_engine(settings.database_url)
     registry = registry_from_settings(engine, redis, settings)
-    await registry.start()
     # One instance per provider for the whole process: per-instance rate gates (e.g. the
     # scholar provider's arXiv gate) only work if the instance is reused across jobs.
     providers = {name: cls() for name, cls in load_providers().items()}
@@ -54,6 +53,7 @@ async def main() -> None:
         settings.health_port, {"redis": redis.ping, "postgres": pg_ready}
     )
     try:
+        await registry.start()  # inside try: a failed start still cleans up
         await run_consumer(bus, JOBS, GROUP, socket.gethostname(), ingestor.handle_job, stop=stop)
     finally:
         await health.cleanup()
