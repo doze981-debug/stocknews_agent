@@ -6,6 +6,10 @@ from collections.abc import Callable
 from newsagent.common.metrics import CIRCUIT_OPEN
 from redis.asyncio import Redis
 
+# Breakers are per provider or per source: keys of a removed/renamed source must not live
+# forever. Every write refreshes the TTL, so a live breaker never loses its state.
+KEY_TTL_S = 7 * 86400
+
 
 class CircuitBreaker:
     def __init__(
@@ -39,7 +43,12 @@ class CircuitBreaker:
 
     async def record_failure(self) -> None:
         fails = await self._redis.incr(self._fails_key)
+        await self._redis.expire(self._fails_key, KEY_TTL_S)
         if fails >= self._threshold:
-            await self._redis.set(self._open_key, str(self._clock() + self._cooldown_s))
+            await self._redis.set(
+                self._open_key,
+                str(self._clock() + self._cooldown_s),
+                ex=max(KEY_TTL_S, self._cooldown_s),
+            )
             await self._redis.delete(self._fails_key)
             self._gauge(True)

@@ -1,6 +1,6 @@
 import fakeredis.aioredis
 import pytest
-from newsagent.common.circuit import CircuitBreaker
+from newsagent.common.circuit import KEY_TTL_S, CircuitBreaker
 from newsagent.common.metrics import CIRCUIT_OPEN
 
 
@@ -43,4 +43,17 @@ async def test_breaker_success_resets_counter(redis):
         await cb.record_failure()
     assert not await cb.is_open()
     await cb.record_failure()
+    assert await cb.is_open()
+
+
+async def test_breaker_keys_expire_and_ttl_refreshed_on_write(redis):
+    assert KEY_TTL_S == 7 * 86400
+    cb = CircuitBreaker(redis, "p-ttl", threshold=3, cooldown_s=600, clock=Clock())
+    await cb.record_failure()
+    assert 0 < await redis.ttl("cb:p-ttl:fails") <= KEY_TTL_S
+    await redis.expire("cb:p-ttl:fails", 10)
+    await cb.record_failure()  # a write refreshes the TTL
+    assert await redis.ttl("cb:p-ttl:fails") > 10
+    await cb.record_failure()  # opens
+    assert 0 < await redis.ttl("cb:p-ttl:open_until") <= KEY_TTL_S
     assert await cb.is_open()
