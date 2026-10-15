@@ -475,3 +475,55 @@ def test_health_reason_hygiene():
     assert len(_health_reason("degraded", "x" * 5000)) == MAX_ERROR_CHARS
     r2 = _health_reason("degraded", "line1\nline2\x00\ttab")
     assert r2 == "line1 line2 tab"
+
+
+async def test_unknown_topic_triggers_one_rate_limited_registry_refresh(fredis, http):
+    bus = FakeBus()
+    provider = FakeProvider([item()])
+    live = Live(_config("t1"))
+    refreshes: list[float] = []
+    clock = {"t": 100.0}
+
+    async def refresh():  # the registry now sees the just-activated topic
+        refreshes.append(clock["t"])
+        live.cfg = _config("t1", "new")
+
+    ing = Ingestor(
+        bus,
+        fredis,
+        live,
+        {"fake": provider},
+        http,
+        clock=lambda: NOW,
+        refresh=refresh,
+        monotonic=lambda: clock["t"],
+    )
+    await ing.handle_job(v2(["new"]))
+    assert refreshes == [100.0]
+    assert [c[0] for c in provider.calls] == ["new"]  # served, not dropped
+
+    # still unknown after a refresh (a deleted topic): dropped, and no refresh storm
+    await ing.handle_job(v2(["gone"]))
+    await ing.handle_job(v2(["gone"]))
+    assert refreshes == [100.0] and len(provider.calls) == 1
+    clock["t"] += 5.0
+    await ing.handle_job(v2(["gone"]))
+    assert refreshes == [100.0, 105.0] and len(provider.calls) == 1
+
+    # known topics never refresh
+    clock["t"] += 60
+    await ing.handle_job(v2(["t1"]))
+    assert len(refreshes) == 2
+
+
+async def test_refresh_failure_still_drops_unknown_topic(fredis, http):
+    provider = FakeProvider([item()])
+
+    async def refresh():
+        raise RuntimeError("db down")
+
+    ing = Ingestor(
+        FakeBus(), fredis, Live(_config("t1")), {"fake": provider}, http, refresh=refresh
+    )
+    await ing.handle_job(v2(["new", "t1"]))
+    assert [c[0] for c in provider.calls] == ["t1"]

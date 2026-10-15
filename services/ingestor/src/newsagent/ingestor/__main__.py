@@ -39,6 +39,7 @@ async def main() -> None:
         engine,
         profile_version=registry.profile_version,
         catalog_http=catalog_http,
+        refresh=registry.refresh,
     )
     stop = asyncio.Event()
     install_signal_handlers(stop)

@@ -6,7 +6,8 @@ TopicRegistry snapshot); catalog-source fetches are recorded in `source_fetches`
 """
 
 import re
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 import httpx
@@ -43,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 SEEN_TTL_S = 7 * 24 * 3600
 MAX_ERROR_CHARS = 500
 UNKNOWN_SOURCE = "unknown"  # metric label for source ids absent from the catalog
+REFRESH_ON_MISS_EVERY_S = 5.0  # at most one registry refresh per this many seconds on a miss
 
 _URL_QUERY_RE = re.compile(r"\?[^\s'\")>]*")  # query strings may carry API keys
 _URL_USERINFO_RE = re.compile(r"(?<=//)[^\s/@'\")>]+@")  # user:pass@host
@@ -78,6 +80,8 @@ class Ingestor:
         *,
         profile_version: Callable[[str], int | None] = _no_version,
         catalog_http: httpx.AsyncClient | None = None,
+        refresh: Callable[[], Awaitable[None]] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._bus = bus
         self._redis = redis
@@ -91,6 +95,25 @@ class Ingestor:
         self._profile_version = profile_version
         self._buckets: dict[str, TokenBucket | None] = {}
         self._breakers: dict[str, CircuitBreaker] = {}
+        # A job may name a topic activated after the last registry snapshot (the scheduler
+        # can be faster than the topic event): refresh once, rate-limited, before dropping it.
+        self._refresh = refresh
+        self._monotonic = monotonic
+        self._last_refresh: float | None = None
+
+    async def _refresh_on_miss(self) -> bool:
+        if self._refresh is None:
+            return False
+        now = self._monotonic()
+        if self._last_refresh is not None and now - self._last_refresh < REFRESH_ON_MISS_EVERY_S:
+            return False
+        self._last_refresh = now
+        try:
+            await self._refresh()
+        except Exception:
+            log.exception("registry_refresh_on_miss_failed")
+            return False
+        return True
 
     def _breaker(self, provider: str, source_id: str | None = None) -> CircuitBreaker:
         # Source jobs get one breaker per source: a broken site must not open the circuit for
@@ -117,8 +140,11 @@ class Ingestor:
         if job.source_id is not None:
             bind_context(source_id=job.source_id)
         config = self._config()  # one consistent snapshot for the whole job
-        known = {t.id for t in config.topics}
         topic_ids = list(dict.fromkeys(job.topic_ids))
+        known = {t.id for t in config.topics}
+        if any(t not in known for t in topic_ids) and await self._refresh_on_miss():
+            config = self._config()
+            known = {t.id for t in config.topics}
         valid = [t for t in topic_ids if t in known]
         dropped = [t for t in topic_ids if t not in known]
         if dropped:
