@@ -17,7 +17,7 @@ import httpx
 import structlog
 from newsagent.common.budget import LlmBudget
 from newsagent.common.db import topics_repo as tr
-from newsagent.common.db.topics_repo import SourceRow, TopicRow
+from newsagent.common.db.topics_repo import ProfileRow, SourceRow, TopicRow
 from newsagent.common.logging import bind_context
 from newsagent.common.metrics import PROFILER_DURATION_S, PROFILES_CREATED
 from newsagent.common.netguard import ResponseTooLarge, UnsafeURLError
@@ -51,7 +51,7 @@ from newsagent.profiler.prompt import (
     shape_draft,
 )
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 RETRY_KEY = "profile_retry"
 RETRY_DELAY_S = 30 * 60
@@ -85,6 +85,16 @@ CREATE_RECHECK_DELAY_S = 0.5
 
 class TopicNotVisibleYet(Exception):
     """Transient: the topic of a fresh create request is not committed yet (retry later)."""
+
+
+def _retry_superseded(req: ProfileRequest, status: str, active: ProfileRow | None) -> bool:
+    """A delayed retry (attempt > 0) only exists to replace a fallback profile: once the active
+    profile was made by anything else (a manual PUT, a later LLM profile) it must not be
+    overwritten. A topic still in `profiling` (e.g. re-requested by the scheduler sweep) has
+    no profile of its own to protect yet, so its request always runs."""
+    if req.attempt <= 0 or status == "profiling" or active is None:
+        return False
+    return active.created_by != "fallback"
 
 
 class Profiler:
@@ -342,6 +352,38 @@ class Profiler:
             )
         log.error("profile_failed", error=error)
 
+    async def _skip_superseded_retry(
+        self, topic_id: str, req: ProfileRequest, started: datetime, active: ProfileRow | None
+    ) -> None:
+        async with self._engine.begin() as conn:
+            await self._record_superseded(conn, topic_id, req, started, active)
+
+    async def _record_superseded(
+        self,
+        conn: AsyncConnection,
+        topic_id: str,
+        req: ProfileRequest,
+        started: datetime,
+        active: ProfileRow | None,
+    ) -> None:
+        version = active.version if active else None
+        created_by = active.created_by if active else None
+        await tr.add_topic_run(
+            conn,
+            topic_id,
+            "profile",
+            started,
+            self._clock(),
+            "skipped_manual",
+            {"attempt": req.attempt, "active_version": version, "active_created_by": created_by},
+        )
+        log.info(
+            "profile_retry_superseded",
+            attempt=req.attempt,
+            active_version=version,
+            active_created_by=created_by,
+        )
+
     async def _sources_for(
         self, profile: TopicProfile, all_sources: list[SourceRow]
     ) -> tuple[list[str], list[dict[str, str]], list[dict[str, str]]]:
@@ -414,6 +456,9 @@ class Profiler:
             user = await tr.get_user(conn, topic.owner_id)
             all_sources = await tr.list_sources(conn)
             active = await tr.get_active_profile(conn, topic.id)
+        if _retry_superseded(req, topic.status, active):
+            await self._skip_superseded_retry(topic.id, req, started, active)
+            return
         if user is None:
             await self._mark_error(topic.id, req, started, f"owner {topic.owner_id} not found")
             return
@@ -500,6 +545,11 @@ class Profiler:
             current = await tr.lock_topic(conn, topic.id, owner_id=None)
             if current is None:
                 log.warning("profile_topic_vanished")
+                return
+            active = await tr.get_active_profile(conn, topic.id)
+            if _retry_superseded(req, current.status, active):
+                # A manual PUT (or a newer profile) landed while this retry was being built.
+                await self._record_superseded(conn, topic.id, req, started, active)
                 return
             if created_by == "fallback" and current.active_profile_version is not None:
                 # A profile was activated after the handler read the topic (e.g. a concurrent

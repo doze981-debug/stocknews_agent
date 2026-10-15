@@ -403,3 +403,54 @@ async def test_fallback_never_overwrites_profile_activated_concurrently(engine, 
     assert await topic_events(redis) == []
     assert await redis.zcard(RETRY_KEY) == 1
     assert (await tr.get_topic(conn, TID, owner_id=owner)).status == "active"
+
+
+async def _activate_manual(engine) -> int:
+    manual = TopicProfile.model_validate_json(llm_profile(description="Curated by the user"))
+    async with engine.begin() as c:
+        v = await tr.insert_profile(c, TID, manual, manual.description, None, "user", {})
+        await tr.activate_profile(c, TID, v, ["ecb-press"])
+        await tr.update_topic(c, TID, status="active")
+    return v
+
+
+async def test_retry_after_manual_put_keeps_manual_profile(engine, redis, bus, conn):
+    await setup(conn)
+    await make(engine, redis, bus, None).handle(request())  # LLM down -> fallback v1 + retry
+    assert (await tr.get_active_profile(conn, TID)).created_by == "fallback"
+    manual_v = await _activate_manual(engine)  # the user PUTs a curated profile (v2)
+
+    # the LLM is back when the queued retry runs: it must not replace the manual profile
+    await make(engine, redis, bus, llm_profile()).handle(request("regenerate", attempt=1))
+    active = await tr.get_active_profile(conn, TID)
+    assert (active.version, active.created_by) == (manual_v, "user")
+    runs = (await conn.execute(select(topic_runs).where(topic_runs.c.topic_id == TID))).all()
+    assert runs[-1].status == "skipped_manual" and runs[-1].kind == "profile"
+    assert [e.version for e in await topic_events(redis)] == [1]  # only the fallback's event
+
+
+async def test_retry_superseded_while_building_is_not_saved(engine, redis, bus, conn):
+    await setup(conn)
+    await make(engine, redis, bus, None).handle(request())  # fallback v1
+
+    async def llm(prompt):  # the manual PUT commits while the retry calls the LLM
+        await _activate_manual(engine)
+        return llm_profile()
+
+    await make(engine, redis, bus, llm).handle(request("regenerate", attempt=1))
+    active = await tr.get_active_profile(conn, TID)
+    assert (active.version, active.created_by) == (2, "user")
+    versions = await conn.execute(
+        select(tr.topic_profiles.c.version).where(tr.topic_profiles.c.topic_id == TID)
+    )
+    assert sorted(r.version for r in versions) == [1, 2]
+    runs = (await conn.execute(select(topic_runs).where(topic_runs.c.topic_id == TID))).all()
+    assert runs[-1].status == "skipped_manual"
+
+
+async def test_retry_on_profiling_topic_runs(engine, redis, bus, conn):
+    """A swept request (attempt > 0) for a topic still in profiling is never skipped."""
+    await setup(conn)
+    await make(engine, redis, bus, llm_profile()).handle(request("regenerate", attempt=2))
+    active = await tr.get_active_profile(conn, TID)
+    assert (active.version, active.created_by) == (1, "profiler")
