@@ -16,6 +16,8 @@ members = [
     "newsagent-ingestor",
     "newsagent-plugins",
     "newsagent-profiler",
+    "newsagent-provider-edgar",
+    "newsagent-provider-eurlex",
     "newsagent-provider-finnhub",
     "newsagent-provider-gdelt",
     "newsagent-provider-rss",
@@ -1943,6 +1945,54 @@ requires-dist = [
     { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "redis" },
     { name = "sqlalchemy", extras = ["asyncio"] },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-provider-edgar"
+version = "0.1.0"
+source = { editable = "providers/edgar" }
+dependencies = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "redis" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
+    { name = "redis" },
+    { name = "structlog" },
+]
+
+[[package]]
+name = "newsagent-provider-eurlex"
+version = "0.1.0"
+source = { editable = "providers/eurlex" }
+dependencies = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common" },
+    { name = "newsagent-contracts" },
+    { name = "newsagent-plugins" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "feedparser" },
+    { name = "httpx" },
+    { name = "newsagent-common", editable = "libs/common" },
+    { name = "newsagent-contracts", editable = "libs/contracts" },
+    { name = "newsagent-plugins", editable = "libs/plugins" },
     { name = "structlog" },
 ]
 

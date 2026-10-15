@@ -14,6 +14,8 @@ COPY pyproject.toml uv.lock ./
 COPY libs/common/pyproject.toml libs/common/pyproject.toml
 COPY libs/contracts/pyproject.toml libs/contracts/pyproject.toml
 COPY libs/plugins/pyproject.toml libs/plugins/pyproject.toml
+COPY providers/edgar/pyproject.toml providers/edgar/pyproject.toml
+COPY providers/eurlex/pyproject.toml providers/eurlex/pyproject.toml
 COPY providers/finnhub/pyproject.toml providers/finnhub/pyproject.toml
 COPY providers/gdelt/pyproject.toml providers/gdelt/pyproject.toml
 COPY providers/rss/pyproject.toml providers/rss/pyproject.toml

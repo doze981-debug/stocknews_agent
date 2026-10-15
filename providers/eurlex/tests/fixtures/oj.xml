@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+<title>EUR-Lex - Official Journal L series</title>
+<link>https://eur-lex.europa.eu/</link>
+<description>Latest acts</description>
+<item>
+<title>Commission Implementing Regulation (EU) 2024/2700 of 9 October 2024 on market transparency</title>
+<link>https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R2700</link>
+<description>Implementing regulation text.</description>
+<pubDate>Thu, 10 Oct 2024 00:00:00 +0200</pubDate>
+<guid>https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R2700</guid>
+</item>
+<item>
+<title>Directive (EU) 2024/2701 on sustainability reporting</title>
+<link>https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=OJ:L_202402701</link>
+<dc:date>2024-10-08</dc:date>
+</item>
+<item>
+<title>Undated corrigendum</title>
+<link>https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R2702</link>
+</item>
+<item>
+<title>Bad link scheme</title>
+<link>javascript:alert(1)</link>
+<pubDate>Thu, 10 Oct 2024 00:00:00 +0000</pubDate>
+</item>
+</channel>
+</rss>

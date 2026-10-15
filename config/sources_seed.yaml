@@ -728,22 +728,22 @@
   min_interval_s: 900
   status: active
   verified: '2026-10-14'
-- id: sec-edgar-submissions
-  name: SEC EDGAR filings (8-K, 10-Q, 10-K)
+- id: sec-edgar-current-filings
+  name: SEC EDGAR current filings (8-K, 10-Q, 10-K)
   domain: sec.gov
   family: filing
   authority: official
   access: api
   provider: edgar
   config:
-    url: https://data.sec.gov/submissions/CIK0000320193.json
-    expect: filings.recent
+    url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&output=atom
     forms:
     - 8-K
     - 10-Q
     - 10-K
-    note: url is a sample CIK used for verification; the edgar provider substitutes the topic CIK and
-      sends SEC_USER_AGENT
+    note: Atom feed, one request per form type; sends SEC_USER_AGENT. Kept disabled - the feed could
+      not be verified (www.sec.gov robots.txt refuses automated fetchers); enable after checking
+      from the deployment host.
   languages:
   - en
   tags:
@@ -752,18 +752,19 @@
   - us
   min_interval_s: 1800
   status: disabled
-  verified: '2026-10-14'
-- id: eurlex-publications-sparql
-  name: EUR-Lex / Publications Office SPARQL
+  verified: '2026-10-15'
+- id: eurlex-official-journal
+  name: EUR-Lex Official Journal (L series)
   domain: europa.eu
   family: filing
   authority: official
-  access: api
+  access: rss
   provider: eurlex
   config:
-    url: https://publications.europa.eu/webapi/rdf/sparql
-    expect: reachable
-    note: SPARQL endpoint reachable; query set defined by the eurlex provider
+    feeds:
+    - https://eur-lex.europa.eu/EN/display-feed.html?rssId=162
+    note: Candidate official EUR-Lex RSS feed. Kept disabled - not verified (fetch refused), confirm
+      the feed URL and format before enabling.
   languages:
   - en
   tags:
@@ -772,4 +773,4 @@
   - eurozone
   min_interval_s: 1800
   status: disabled
-  verified: '2026-10-14'
+  verified: '2026-10-15'
