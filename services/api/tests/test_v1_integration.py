@@ -177,7 +177,7 @@ async def test_create_topic_202_and_profile_request_published(http, db, redis):
     evs = await entries(redis, streams.TOPICS)
     assert [(e["topic_id"], e["op"]) for e in evs] == [(body["id"], "created")]
 
-    # 15m schedule -> fetch_every_s clamped to 900; cron accepted with a valid tz
+    # cron schedule accepted with a valid non-default tz and flags
     r = await http.post(
         "/v1/topics",
         headers=h,
@@ -543,15 +543,29 @@ async def test_feedback_token_endpoint(http, db):
     up = auth.sign_feedback(SECRET, a.id, tid, "art1", 1, exp)
     down = auth.sign_feedback(SECRET, a.id, tid, "art1", -1, exp)
 
+    async def votes():
+        async with db.connect() as c:
+            return (await c.execute(text("SELECT user_id, vote, source FROM feedback"))).all()
+
+    # GET only renders a confirmation page (link scanners must not vote)
     r = await http.get(f"/v1/feedback/t/{up}")
-    assert r.status_code == 200 and "Grazie, voto registrato" in r.text
+    assert r.status_code == 200 and "Conferma voto" in r.text
+    assert f'<form method="post" action="/v1/feedback/t/{up}">' in r.text
+    assert "<script" not in r.text
     assert r.headers["content-type"].startswith("text/html")
     assert r.headers["cache-control"] == "no-store"
-    r = await http.get(f"/v1/feedback/t/{down}")
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["x-robots-tag"] == "noindex"
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert "form-action 'self'" in r.headers["content-security-policy"]
+    assert await votes() == []
+
+    r = await http.post(f"/v1/feedback/t/{up}")
+    assert r.status_code == 200 and "Grazie, voto registrato" in r.text
+    assert await votes() == [(a.id, 1, "email")]
+    r = await http.post(f"/v1/feedback/t/{down}")
     assert r.status_code == 200
-    async with db.connect() as c:
-        rows = (await c.execute(text("SELECT user_id, vote, source FROM feedback"))).all()
-    assert rows == [(a.id, -1, "email")]  # one row per (user, topic, article): last vote wins
+    assert await votes() == [(a.id, -1, "email")]  # one row per (user, topic, article)
 
     head, sig = up.split(".")
     tampered = [
@@ -564,10 +578,12 @@ async def test_feedback_token_endpoint(http, db):
     ]
     bodies = set()
     for tok in tampered:
-        r = await http.get(f"/v1/feedback/t/{tok}")
-        assert r.status_code == 400, tok
-        bodies.add(r.text)
+        for method in ("get", "post"):
+            r = await getattr(http, method)(f"/v1/feedback/t/{tok}")
+            assert r.status_code == 400, (method, tok)
+            bodies.add(r.text)
     assert len(bodies) == 1  # generic, no detail about the failure
+    assert await votes() == [(a.id, -1, "email")]
 
     # authenticated vote via API, then counts in the topic detail
     r = await http.post(
@@ -593,9 +609,44 @@ async def test_feedback_page_escapes_subject(http, db):
     async with db.begin() as c:
         await tr.update_topic(c, tid, subject="<script>alert(1)</script>")
     tok = auth.sign_feedback(SECRET, a.id, tid, "art1", 1, NOW + timedelta(days=1))
-    r = await http.get(f"/v1/feedback/t/{tok}")
-    assert r.status_code == 200
-    assert "<script>" not in r.text and "&lt;script&gt;" in r.text
+    for method in ("get", "post"):
+        r = await getattr(http, method)(f"/v1/feedback/t/{tok}")
+        assert r.status_code == 200
+        assert "<script>" not in r.text and "&lt;script&gt;" in r.text
+
+
+def test_feedback_tokens_redacted_in_access_log():
+    import logging
+
+    from newsagent.api.app import RedactFeedbackTokens
+
+    rec = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("1.2.3.4:5", "GET", "/v1/feedback/t/abc.def?x=1", "1.1", 200),
+        None,
+    )
+    assert RedactFeedbackTokens().filter(rec) is True
+    assert "abc.def" not in rec.getMessage() and "/v1/feedback/t/[redacted]" in rec.getMessage()
+
+
+def test_create_app_installs_redaction_and_warns_open_mode(engine, bus, redis, capsys):
+    import logging
+
+    from newsagent.api.app import RedactFeedbackTokens
+    from newsagent.common.logging import configure_logging
+
+    configure_logging("api")
+    make_app(engine, bus, redis, Clock(), api_key="")
+    out = capsys.readouterr().out
+    assert "admin_routes_open" in out
+    make_app(engine, bus, redis, Clock())
+    assert "admin_routes_open" not in capsys.readouterr().out
+    filters = logging.getLogger("uvicorn.access").filters
+    assert sum(isinstance(f, RedactFeedbackTokens) for f in filters) == 1  # idempotent
 
 
 # --------------------------------------------------------------------------- sources, channels
@@ -649,8 +700,10 @@ async def test_me_channels(http, db):
     _, ha = await mkuser(db, "root@x.io", role="admin")
     r = await http.post("/v1/me/channels", headers=hu, json={"kind": "email", "address": "u@x.io"})
     assert r.status_code == 201 and r.json()["verified"] is False
+    assert r.json()["verification"] == "pending_admin"
     r = await http.post("/v1/me/channels", headers=ha, json={"kind": "telegram", "address": "123"})
     assert r.status_code == 201 and r.json()["verified"] is True
+    assert "verification" not in r.json()
     for bad in ({"kind": "sms", "address": "1"}, {"kind": "email", "address": "nope"}):
         assert (await http.post("/v1/me/channels", headers=hu, json=bad)).status_code == 422
     assert (await http.get("/v1/me/channels", headers=hu)).json() == [
@@ -712,3 +765,95 @@ def test_create_app_prod_requires_feedback_secret(engine, bus, redis):
     with pytest.raises(RuntimeError, match="FEEDBACK_SECRET"):
         make_app(engine, bus, redis, Clock(), env="prod", feedback_secret="")
     make_app(engine, bus, redis, Clock(), env="prod", api_key="")  # users checked at startup
+
+
+class FailingBus:
+    def __init__(self, inner, fail_on: str) -> None:
+        self.inner, self.fail_on = inner, fail_on
+
+    async def publish(self, stream, event):
+        if stream == self.fail_on:
+            raise ConnectionError("redis down")
+        return await self.inner.publish(stream, event)
+
+
+@pytest.mark.parametrize("fail_on", [streams.PROFILE_REQUESTS, streams.TOPICS])
+async def test_create_publish_failure_persists_nothing(db, bus, redis, clock, fail_on):
+    u, h = await mkuser(db, "a@x.io")
+    app = make_app(db, FailingBus(bus, fail_on), redis, clock)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post(
+            "/v1/topics", headers=h, json={"subject": "Spread BTP", "report_every": "1d"}
+        )
+    assert r.status_code == 503
+    assert "{id}" not in r.json()["detail"]
+    async with db.connect() as c:
+        assert await tr.list_topics(c, owner_id=None) == []
+    assert int(await redis.get(f"rl:topics:{u.id}:{NOW:%Y%m%d%H}") or 0) == 0  # refunded
+
+
+async def test_rate_limit_charged_only_on_success(http, db, redis):
+    u, h = await mkuser(db, "small@x.io", max_active=2)
+    payload = {"subject": "Inflazione area euro", "report_every": "1d"}
+    for _ in range(4):  # 2 ok + 2 rejected by the 409 capacity check
+        await http.post("/v1/topics", headers=h, json=payload)
+    key = f"rl:topics:{u.id}:{NOW:%Y%m%d%H}"
+    assert int(await redis.get(key)) == 2
+    assert 0 < await redis.ttl(key) <= 7200
+
+
+async def test_concurrent_creates_respect_capacity(db, bus, redis, clock):
+    import asyncio
+
+    u, h = await mkuser(db, "small@x.io", max_active=2)
+    app = make_app(db, bus, redis, clock)
+    payload = {"subject": "Inflazione area euro", "report_every": "1d"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        rs = await asyncio.gather(
+            *(c.post("/v1/topics", headers=h, json=payload) for _ in range(6))
+        )
+    assert sorted(r.status_code for r in rs) == [202, 202, 409, 409, 409, 409]
+    async with db.connect() as c:
+        assert len(await tr.list_topics(c, owner_id=u.id)) == 2
+    assert await redis.xlen(streams.PROFILE_REQUESTS) == 2
+    assert int(await redis.get(f"rl:topics:{u.id}:{NOW:%Y%m%d%H}")) == 2
+
+
+async def test_resume_without_profile_requests_profiling(http, db, redis, clock):
+    a, h = await mkuser(db, "a@x.io")
+    for _ in range(10):  # exhaust the hourly creation budget: resume must not be limited
+        await redis.incr(f"rl:topics:{a.id}:{NOW:%Y%m%d%H}")
+    row = tr.TopicRow(
+        id="noprof-0001",
+        owner_id=a.id,
+        subject="s",
+        status="paused",
+        report_every="1d",
+        fetch_every_s=3600,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    async with db.begin() as c:
+        await tr.insert_topic(c, row)
+    r = await http.patch("/v1/topics/noprof-0001", headers=h, json={"status": "active"})
+    assert r.status_code == 200 and r.json()["status"] == "profiling"
+    reqs = await entries(redis, streams.PROFILE_REQUESTS)
+    assert [(q["topic_id"], q["reason"]) for q in reqs] == [("noprof-0001", "regenerate")]
+
+
+async def test_put_profile_on_error_topic_checks_capacity(http, db, redis):
+    a, h = await mkuser(db, "a@x.io")
+    async with db.begin() as c:
+        await c.execute(update(users).where(users.c.id == a.id).values(max_active_topics=1))
+    await mktopic(db, a, "live-0001")
+    await mktopic(db, a, "err-0002", status="error")
+    body = profile().model_dump(mode="json")
+    r = await http.put("/v1/topics/err-0002/profile", headers=h, json=body)
+    assert r.status_code == 409
+    assert (await topic_row(db, "err-0002")).status == "error"
+    async with db.connect() as c:
+        assert (await tr.get_active_profile(c, "err-0002")).version == 1
+    await http.delete("/v1/topics/live-0001", headers=h)
+    r = await http.put("/v1/topics/err-0002/profile", headers=h, json=body)
+    assert r.status_code == 200
+    assert (await topic_row(db, "err-0002")).status == "active"

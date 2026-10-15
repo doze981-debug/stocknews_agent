@@ -214,17 +214,23 @@ def _report_out(r: tr.ReportRow, *, content: bool) -> dict[str, Any]:
 NOT_FOUND = HTTPException(status_code=404, detail="topic not found")
 
 
-def _feedback_page(status: int, message: str) -> HTMLResponse:
+INVALID_LINK = "Link non valido o scaduto."
+FEEDBACK_CSP = "default-src 'none'; form-action 'self'"
+
+
+def _feedback_page(status: int, message_html: str, form: str = "") -> HTMLResponse:
+    """Minimal static page; callers pass already-escaped HTML. No scripts, no styles."""
     body = (
         '<!doctype html><html lang="it"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>newsagent</title></head><body><p>"
-        f"{message}</p></body></html>"
+        f"{message_html}</p>{form}</body></html>"
     )
     return HTMLResponse(
         body,
         status_code=status,
         headers={
+            "Content-Security-Policy": FEEDBACK_CSP,
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",  # the token is in the URL
             "X-Robots-Tag": "noindex",
@@ -261,14 +267,28 @@ def build_v1_router(
             raise NOT_FOUND
         return topic
 
-    async def rate_limit(user_id: UUID, now: datetime) -> None:
-        """At most RATE_LIMIT_PER_HOUR creations + regenerations per user per clock hour."""
+    async def reserve_slot(user_id: UUID, now: datetime) -> str:
+        """Reserve one of the RATE_LIMIT_PER_HOUR creations + regenerations of this clock hour.
+
+        INCR and EXPIRE NX run in one MULTI, so the key can never be left without a TTL.
+        Over the limit the slot is given back and 429 is raised; callers `refund` the slot
+        when the operation fails, so only successful operations are charged.
+        """
         key = f"rl:topics:{user_id}:{now:%Y%m%d%H}"
-        n = await redis.incr(key)
-        if n == 1:
-            await redis.expire(key, RATE_KEY_TTL_S)
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, RATE_KEY_TTL_S, nx=True)
+            n, _ = await pipe.execute()
         if n > RATE_LIMIT_PER_HOUR:
+            await refund(key)
             raise HTTPException(status_code=429, detail="too many topic creations/regenerations")
+        return key
+
+    async def refund(key: str) -> None:
+        try:
+            await redis.decr(key)
+        except Exception:  # noqa: BLE001 - a lost refund only costs the user one slot
+            log.warning("rate_limit_refund_failed", key=key)
 
     async def check_capacity(conn, owner_id: UUID) -> None:
         """409 when the owner already has `max_active_topics` profiling/active topics.
@@ -306,44 +326,52 @@ def build_v1_router(
         now = clock()
         _sched, fetch_s = _schedule(body.report_every, body.report_tz, now)
         base = slugify(body.subject, SLUG_LEN)
-        async with engine.begin() as conn:
-            await check_capacity(conn, user.id)
-            await rate_limit(user.id, now)
-            topic: TopicRow | None = None
-            for _ in range(SLUG_ATTEMPTS):
-                candidate = TopicRow(
-                    id=f"{base}-{_suffix()}",
-                    owner_id=user.id,
-                    subject=body.subject,
-                    status="profiling",
-                    report_every=body.report_every,
-                    report_tz=body.report_tz,
-                    send_empty_reports=body.send_empty_reports,
-                    alerts_enabled=body.alerts_enabled,
-                    fetch_every_s=fetch_s,
-                    created_at=now,
-                    updated_at=now,
-                )
-                try:
-                    async with conn.begin_nested():  # a collision only rolls back the savepoint
-                        await tr.insert_topic(conn, candidate)
-                except IntegrityError:
-                    log.info("topic_id_collision", topic_id=candidate.id)
-                    continue
-                topic = candidate
-                break
-            if topic is None:
-                raise HTTPException(status_code=503, detail="could not allocate a topic id")
+        slot: str | None = None
         try:
-            await publish_profile_request(topic.id, "create", now)
-            await publish_event(topic, "created", now)
-        except Exception as exc:
-            log.exception("topic_create_publish_failed", topic_id=topic.id)
-            raise HTTPException(
-                status_code=503,
-                detail=f"topic {topic.id} created but profiling was not queued: "
-                "retry with POST /v1/topics/{id}/regenerate",
-            ) from exc
+            async with engine.begin() as conn:
+                await check_capacity(conn, user.id)
+                slot = await reserve_slot(user.id, now)
+                topic: TopicRow | None = None
+                for _ in range(SLUG_ATTEMPTS):
+                    candidate = TopicRow(
+                        id=f"{base}-{_suffix()}",
+                        owner_id=user.id,
+                        subject=body.subject,
+                        status="profiling",
+                        report_every=body.report_every,
+                        report_tz=body.report_tz,
+                        send_empty_reports=body.send_empty_reports,
+                        alerts_enabled=body.alerts_enabled,
+                        fetch_every_s=fetch_s,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    try:
+                        async with conn.begin_nested():  # a collision only drops the savepoint
+                            await tr.insert_topic(conn, candidate)
+                    except IntegrityError:
+                        log.info("topic_id_collision", topic_id=candidate.id)
+                        continue
+                    topic = candidate
+                    break
+                if topic is None:
+                    raise HTTPException(status_code=503, detail="could not allocate a topic id")
+                # Publish before the commit: if Redis is down the insert is rolled back, so a
+                # topic never sits in `profiling` without a queued profile request.
+                try:
+                    await publish_event(topic, "created", now)
+                    await publish_profile_request(topic.id, "create", now)
+                except Exception as exc:
+                    log.exception("topic_create_publish_failed", topic_id=topic.id)
+                    raise HTTPException(
+                        status_code=503,
+                        detail="profiling could not be queued; the topic was not created, "
+                        "retry later",
+                    ) from exc
+        except BaseException:
+            if slot is not None:
+                await refund(slot)
+            raise
         log.info("topic_created", topic_id=topic.id, owner_id=str(user.id))
         return {"id": topic.id, "status": topic.status}
 
@@ -391,6 +419,7 @@ def build_v1_router(
         now = clock()
         changes: dict[str, Any] = {}
         op: str | None = None
+        request_profile = False
         async with engine.begin() as conn:
             topic = await owned_topic(conn, topic_id, user, lock=True)
             if topic.status == "deleted":
@@ -421,6 +450,7 @@ def build_v1_router(
                     # Resume: the next report is one period from now (missed slots are not
                     # replayed); its window starts at last_report_window_end.
                     has_profile = topic.active_profile_version is not None
+                    request_profile = not has_profile
                     changes |= {
                         "status": "active" if has_profile else "profiling",
                         "next_report_at": _next_report(sched, tz, now),
@@ -443,7 +473,18 @@ def build_v1_router(
                 await tr.update_topic(conn, topic.id, updated_at=now, **changes)
                 op = op or "updated"
             updated = await tr.get_topic(conn, topic.id, owner_id=None)
-        assert updated is not None
+            assert updated is not None
+            if request_profile:
+                # Resumed without a profile: queue one (system action, not rate-limited).
+                # Published under the row lock and before the commit: the profiler's save
+                # waits for the lock, then sees `profiling`; a publish failure rolls back.
+                try:
+                    await publish_profile_request(topic.id, "regenerate", now)
+                except Exception as exc:
+                    log.exception("topic_resume_publish_failed", topic_id=topic.id)
+                    raise HTTPException(
+                        status_code=503, detail="profiling could not be queued, retry later"
+                    ) from exc
         if op is not None:
             await publish_event(updated, op, now)
         return _topic_out(updated)
@@ -469,6 +510,8 @@ def build_v1_router(
             current = await owned_topic(conn, topic_id, user, lock=True)
             if current.status == "deleted":
                 raise HTTPException(status_code=409, detail="topic is deleted")
+            if current.status == "error":  # activating it adds an active topic
+                await check_capacity(conn, current.owner_id)
             rows = await tr.get_sources(conn, list(profile.source_ids))
             validation = {
                 "created_by": "user",
@@ -526,8 +569,12 @@ def build_v1_router(
             topic = await owned_topic(conn, topic_id, user)
         if topic.status == "deleted":
             raise HTTPException(status_code=409, detail="topic is deleted")
-        await rate_limit(topic.owner_id, now)
-        await publish_profile_request(topic.id, "regenerate", now)
+        slot = await reserve_slot(topic.owner_id, now)
+        try:
+            await publish_profile_request(topic.id, "regenerate", now)
+        except BaseException:
+            await refund(slot)
+            raise
         return {"id": topic.id, "status": topic.status}
 
     @authed.post("/topics/{topic_id}/report", status_code=202)
@@ -630,27 +677,54 @@ def build_v1_router(
         FEEDBACK_TOTAL.labels("up" if body.vote > 0 else "down").inc()
         return {"topic_id": topic.id, "article_id": body.article_id, "vote": body.vote}
 
-    @router.get("/feedback/t/{token}", response_class=HTMLResponse)
-    async def feedback_link(token: str) -> HTMLResponse:
-        """Public: authenticated by the token signature (spec 7.3). Any failure -> same 400."""
-        invalid = _feedback_page(400, "Link non valido o scaduto.")
+    async def _verified_vote(token: str) -> tuple[UUID, TopicRow, str, int] | None:
+        """Token -> (user, topic, article, vote), or None for ANY failure (no details leak)."""
         try:
             user_id, topic_id, article_id, vote = verify_feedback(
                 settings.feedback_secret, token, clock()
             )
         except InvalidToken:
-            return invalid
-        async with engine.begin() as conn:
+            return None
+        async with engine.connect() as conn:
             topic = await tr.get_topic(conn, topic_id, owner_id=user_id)
-            if topic is None or topic.status == "deleted":
-                return invalid
-            # Keyed on (user, topic, article), never on the token string (base64 is malleable).
-            await tr.upsert_feedback(conn, user_id, topic_id, article_id, vote, "email")
-        FEEDBACK_TOTAL.labels("up" if vote > 0 else "down").inc()
-        label = "utile" if vote > 0 else "non utile"
+        if topic is None or topic.status == "deleted":
+            return None
+        return user_id, topic, article_id, vote
+
+    def _vote_label(vote: int) -> str:
+        return "utile" if vote > 0 else "non utile"
+
+    @router.get("/feedback/t/{token}", response_class=HTMLResponse)
+    async def feedback_confirm(token: str) -> HTMLResponse:
+        """Public, read-only: shows the vote and a form to confirm it (spec 7.3). A GET never
+        records a vote, so mail scanners and link prefetchers cannot vote for the user."""
+        found = await _verified_vote(token)
+        if found is None:
+            return _feedback_page(400, INVALID_LINK)
+        _user_id, topic, _article_id, vote = found
+        action = html.escape(f"/v1/feedback/t/{token}", quote=True)
         return _feedback_page(
             200,
-            f"Grazie, voto registrato: {html.escape(label)} "
+            f"Voto: <strong>{html.escape(_vote_label(vote))}</strong> "
+            f"(argomento: {html.escape(topic.subject)}).",
+            form=f'<form method="post" action="{action}">'
+            '<button type="submit">Conferma voto</button></form>',
+        )
+
+    @router.post("/feedback/t/{token}", response_class=HTMLResponse)
+    async def feedback_record(token: str) -> HTMLResponse:
+        """Public: re-verifies the token, then records the vote (last vote wins)."""
+        found = await _verified_vote(token)
+        if found is None:
+            return _feedback_page(400, INVALID_LINK)
+        user_id, topic, article_id, vote = found
+        async with engine.begin() as conn:
+            # Keyed on (user, topic, article), never on the token string (base64 is malleable).
+            await tr.upsert_feedback(conn, user_id, topic.id, article_id, vote, "email")
+        FEEDBACK_TOTAL.labels("up" if vote > 0 else "down").inc()
+        return _feedback_page(
+            200,
+            f"Grazie, voto registrato: {html.escape(_vote_label(vote))} "
             f"(argomento: {html.escape(topic.subject)}).",
         )
 
@@ -716,7 +790,10 @@ def build_v1_router(
                 conn, user.id, body.kind, body.address, verified=user.role == "admin"
             )
             rows = await tr.get_channels(conn, user.id)
-        return next(r for r in rows if (r["kind"], r["address"]) == (body.kind, body.address))
+        out = next(r for r in rows if (r["kind"], r["address"]) == (body.kind, body.address))
+        if not out["verified"]:
+            out["verification"] = "pending_admin"  # an admin verifies (admin CLI add-channel)
+        return out
 
     @authed.delete("/me/channels", status_code=204)
     async def delete_channel(

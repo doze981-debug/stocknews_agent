@@ -2,6 +2,7 @@
 authenticated topic-management API `/v1` (spec 7)."""
 
 import json
+import logging
 import re
 import secrets
 import uuid
@@ -30,7 +31,7 @@ from sqlalchemy import text
 
 log = structlog.get_logger()
 
-__all__ = ["check_startup", "create_app", "slugify"]
+__all__ = ["RedactFeedbackTokens", "check_startup", "create_app", "slugify"]
 
 
 _ID_RE = re.compile(r"^\d+-\d+$")
@@ -66,6 +67,35 @@ def _decode_dlq(entry_id: Any, fields: dict) -> dict[str, Any]:
     }
 
 
+_FEEDBACK_PATH_RE = re.compile(r"(/v1/feedback/t/)[^\s?\"']+(\?[^\s\"']*)?")
+
+
+def redact_feedback_tokens(text: str) -> str:
+    """Signed feedback tokens are bearer credentials: never let them reach the logs."""
+    return _FEEDBACK_PATH_RE.sub(r"\1[redacted]", text)
+
+
+class RedactFeedbackTokens(logging.Filter):
+    """Filter for the uvicorn access logger (args: client, method, path, version, status)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                redact_feedback_tokens(a) if isinstance(a, str) else a for a in record.args
+            )
+        if isinstance(record.msg, str):
+            record.msg = redact_feedback_tokens(record.msg)
+        return True
+
+
+def install_log_redaction() -> None:
+    """Idempotently attach the token redaction to the uvicorn access/error loggers."""
+    for name in ("uvicorn.access", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, RedactFeedbackTokens) for f in logger.filters):
+            logger.addFilter(RedactFeedbackTokens())
+
+
 async def check_startup(settings: Settings, engine) -> None:
     """Refuse to start in prod when misconfigured (spec 7.1, extended phase-1 rule):
     FEEDBACK_SECRET missing or shorter than 32 characters, or no user and no ADMIN_API_KEY."""
@@ -97,6 +127,12 @@ def create_app(
 
     # Phase-1 behaviour kept for local development: no legacy key in dev -> admin routes open.
     open_admin_routes = settings.env == "dev" and not api_key
+    install_log_redaction()
+    if open_admin_routes:
+        log.warning(
+            "admin_routes_open",
+            reason="ENV=dev and no API_KEY: /articles, /dlq and /jobs need no key",
+        )
     if open_admin_routes:
         app = FastAPI(title="newsagent api")
     else:  # interactive docs and the schema would otherwise be public

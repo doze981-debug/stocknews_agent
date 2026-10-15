@@ -330,14 +330,15 @@ Chiave `llm_cost:{user_id}:{YYYY-MM-DD}` oltre al budget globale; il profiler, l
 | `GET /v1/topics/{id}/reports`, `GET /v1/reports/{id}` | storico e contenuto report |
 | `GET /v1/topics/{id}/articles` | come `/articles` fase 1 con filtro owner |
 | `POST /v1/feedback` `{topic_id, article_id, vote}` | upsert voto |
-| `GET /v1/feedback/t/{token}` | voto da link email (§7.3); pagina HTML minimale di conferma |
+| `GET /v1/feedback/t/{token}` | link email (§7.3): pagina HTML di conferma (argomento + voto) con form "Conferma voto"; non registra nulla |
+| `POST /v1/feedback/t/{token}` | ri-verifica il token e registra il voto (upsert); pagina di ringraziamento |
 | `GET/POST /v1/sources`, `PATCH /v1/sources/{id}` | catalogo (POST/PATCH solo admin) |
 | `GET /v1/sources/{id}/health` | stato salute |
-| `GET/POST/DELETE /v1/me/channels` | canali di consegna dell'utente |
+| `GET/POST/DELETE /v1/me/channels` | canali di consegna dell'utente; i canali aggiunti da un utente non admin restano non verificati (`verification: "pending_admin"`) finché un admin non li verifica |
 
 ### 7.3 Link feedback firmati
 
-Token = base64url(`user_id|topic_id|article_id|vote|exp`) + HMAC-SHA256 con `FEEDBACK_SECRET`; scadenza 30 giorni; confronto in tempo costante; token non valido o scaduto → 400 senza dettagli. Il link non richiede API key (è autenticato dalla firma).
+Token = base64url(`user_id|topic_id|article_id|vote|exp`) + HMAC-SHA256 con `FEEDBACK_SECRET`; scadenza 30 giorni; confronto in tempo costante; token non valido o scaduto → 400 senza dettagli. Il link non richiede API key (è autenticato dalla firma). `GET` = pagina di conferma (nessuna scrittura, così scanner e prefetch dei client email non votano), `POST` = voto; nessun JavaScript, header `Content-Security-Policy: default-src 'none'; form-action 'self'`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`; i path `/v1/feedback/t/*` sono oscurati nei log.
 
 ### 7.4 Limiti
 
