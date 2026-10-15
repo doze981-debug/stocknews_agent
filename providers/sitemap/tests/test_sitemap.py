@@ -6,7 +6,7 @@ import fakeredis.aioredis
 import httpx
 import pytest
 from newsagent.contracts.config import TopicConfig
-from newsagent.plugins.provider import ProviderError
+from newsagent.plugins.provider import Disallowed, ProviderError
 from newsagent.providers.sitemap import SitemapProvider
 
 FIX = Path(__file__).parent / "fixtures"
@@ -156,7 +156,7 @@ async def test_sitemap_respects_robots(redis):
         {"https://www.example.org/sitemap.xml": (FIX / "lastmod.xml").read_bytes()},
         robots="User-agent: *\nDisallow: /sitemap.xml\n",
     )
-    with pytest.raises(ProviderError, match="robots"):
+    with pytest.raises(Disallowed, match="robots"):
         await provider(redis).fetch(topic(), {"url": "https://www.example.org/sitemap.xml"}, http)
 
 
@@ -179,3 +179,68 @@ async def test_sitemap_http_error(redis):
         await provider(redis).fetch(
             topic(), {"url": "https://x.example.org/missing.xml"}, client({})
         )
+
+
+async def test_sitemap_external_dtd_rejected(redis):
+    body = (
+        b'<?xml version="1.0"?><!DOCTYPE urlset SYSTEM "http://evil.example.net/x.dtd">'
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'
+    )
+    http = client({"https://www.example.org/s.xml": body})
+    with pytest.raises(ProviderError, match="forbidden"):
+        await provider(redis).fetch(topic(), {"url": "https://www.example.org/s.xml"}, http)
+
+
+async def test_sitemap_payload_source_reflects_date_used(redis):
+    body = (
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+        b' xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">'
+        b"<url><loc>https://a.example.org/x/with-news</loc>"
+        b"<news:news><news:publication_date>2024-10-10T10:00:00Z</news:publication_date>"
+        b"<news:title>T</news:title></news:news></url>"
+        b"<url><loc>https://a.example.org/x/news-no-date</loc><lastmod>2024-10-10T09:00:00Z</lastmod>"
+        b"<news:news><news:title>U</news:title></news:news></url>"
+        b"<url><loc>https://a.example.org/x/plain</loc><lastmod>2024-10-10T08:00:00Z</lastmod></url>"
+        b"</urlset>"
+    )
+    http = client({"https://a.example.org/s.xml": body})
+    items = await provider(redis).fetch(topic(), {"url": "https://a.example.org/s.xml"}, http)
+    assert {i.title: i.payload["source"] for i in items} == {
+        "T": "news",
+        "U": "lastmod",
+        "plain": "lastmod",
+    }
+
+
+def _index_routes(fail: set[int]):
+    child = (
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        b"<url><loc>https://www.example.org/n/%d</loc><lastmod>2024-10-10T10:00:00Z</lastmod></url>"
+        b"</urlset>"
+    )
+    routes = {
+        "https://www.example.org/index.xml": b'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + b"".join(
+            b"<sitemap><loc>https://www.example.org/sm/%d.xml</loc></sitemap>" % i
+            for i in (1, 2, 3)
+        )
+        + b"</sitemapindex>"
+    }
+    for i in (1, 2, 3):
+        routes[f"https://www.example.org/sm/{i}.xml"] = b"<broken" if i in fail else child % i
+    return routes
+
+
+async def test_sitemap_index_failing_child_skipped(redis):
+    http = client(_index_routes({2}))
+    items = await provider(redis).fetch(topic(), {"url": "https://www.example.org/index.xml"}, http)
+    assert sorted(i.url for i in items) == [
+        "https://www.example.org/n/1",
+        "https://www.example.org/n/3",
+    ]
+
+
+async def test_sitemap_index_all_children_fail(redis):
+    http = client(_index_routes({1, 2, 3}))
+    with pytest.raises(ProviderError, match="all 3 child"):
+        await provider(redis).fetch(topic(), {"url": "https://www.example.org/index.xml"}, http)

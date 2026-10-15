@@ -2,7 +2,7 @@ import fakeredis.aioredis
 import httpx
 import pytest
 from newsagent.plugins.polite import PoliteFetcher, domain_key
-from newsagent.plugins.provider import ProviderError
+from newsagent.plugins.provider import Disallowed
 
 UA = "newsagent-test"
 
@@ -47,7 +47,7 @@ async def test_robots_disallow(redis):
     f, _, _ = make(redis, robots("User-agent: *\nDisallow: /private/\n"))
     assert await f.allowed("https://Example.com/news/a")
     assert not await f.allowed("https://example.com/private/x")
-    with pytest.raises(ProviderError, match="disallowed by robots.txt"):
+    with pytest.raises(Disallowed, match="disallowed by robots.txt"):
         await f.get("https://example.com/private/x")
 
 

@@ -20,7 +20,7 @@ from newsagent.contracts.events import (
 from newsagent.contracts.streams import LINKS, RAW
 from newsagent.contracts.topics import SourceSpec
 from newsagent.ingestor.service import Ingestor
-from newsagent.plugins.provider import ProviderError, ProviderItem
+from newsagent.plugins.provider import Disallowed, ProviderError, ProviderItem
 from sqlalchemy import text
 
 NOW = datetime(2026, 10, 10, 12, 0, tzinfo=UTC)
@@ -195,7 +195,30 @@ async def test_provider_error_acked_without_engine(fredis, http):
     provider = FakeProvider(error=ProviderError("boom"))
     ing = make(fredis, http, provider, _config("t1"))
     await ing.handle_job(v2(["t1"]))  # phase-1 semantics: no raise, next cycle retries
+    assert await fredis.get("cb:fake:s1:fails") == "1"
+
+
+async def test_breaker_is_per_source_for_source_jobs(fredis, http):
+    provider = FakeProvider(error=ProviderError("boom"))
+    ing = make(fredis, http, provider, _config("t1"))
+    for _ in range(5):
+        await ing.handle_job(v2(["t1"], source_id="bad"))
+    await ing.handle_job(v2(["t1"], source_id="bad"))  # circuit open: skipped
+    assert len(provider.calls) == 5
+    await ing.handle_job(v2(["t1"], source_id="other"))  # unaffected
+    assert len(provider.calls) == 6
+    # query jobs keep the per-provider breaker key
+    await ing.handle_job(v2(["t1"], source_id=None, params={"google_news": True}))
     assert await fredis.get("cb:fake:fails") == "1"
+
+
+async def test_robots_disallow_does_not_trip_breaker(fredis, http):
+    provider = FakeProvider(error=Disallowed("disallowed by robots.txt"))
+    ing = make(fredis, http, provider, _config("t1"))
+    for _ in range(8):
+        await ing.handle_job(v2(["t1"], source_id="s1"))
+    assert len(provider.calls) == 8  # never skipped
+    assert await fredis.get("cb:fake:s1:fails") is None
 
 
 # ------------------------------------------------------------------ integration (Postgres)
@@ -260,7 +283,7 @@ async def test_source_fetch_recorded_ok_and_error(engine, conn, fredis, http):
     # The 6th failure keeps it degraded: logged only on the transition.
     with structlog.testing.capture_logs() as logs:
         for _ in range(5):
-            await fredis.delete("cb:fake:fails", "cb:fake:open_until")
+            await fredis.delete("cb:fake:s1:fails", "cb:fake:s1:open_until")
             await bad_ing.handle_job(v2(["t1"]))
     assert [e["event"] for e in logs].count("source_degraded") == 1
     status = (await conn.execute(text("select status from sources where id='s1'"))).scalar_one()
@@ -375,3 +398,21 @@ async def test_without_catalog_client_everything_uses_the_normal_one(fredis, htt
     ing = Ingestor(FakeBus(), fredis, lambda: _config("t1"), {"fake": Recording()}, http)
     await ing.handle_job(v2(["t1"], source_id="s1"))
     assert seen == [http]
+
+
+@pytest.mark.integration
+async def test_robots_disallow_recorded_as_error_with_reason(engine, conn, fredis, http):
+    await tr.upsert_source(conn, _spec("s1"), "seed")
+    await conn.commit()
+    ing = make(
+        fredis,
+        http,
+        FakeProvider(error=Disallowed("disallowed by robots.txt")),
+        _config("t1"),
+        engine=engine,
+    )
+    await ing.handle_job(v2(["t1"]))
+    rows = await _fetch_rows(conn, "s1")
+    assert [(r.status, r.n_items) for r in rows] == [("error", 0)]
+    assert rows[0].error.startswith("robots:")
+    assert await fredis.get("cb:fake:s1:fails") is None

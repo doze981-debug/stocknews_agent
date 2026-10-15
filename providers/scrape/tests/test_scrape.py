@@ -5,7 +5,7 @@ import fakeredis.aioredis
 import httpx
 import pytest
 from newsagent.contracts.config import TopicConfig
-from newsagent.plugins.provider import ProviderError
+from newsagent.plugins.provider import Disallowed, ProviderError
 from newsagent.providers.scrape import ScrapeProvider
 
 FIX = Path(__file__).parent / "fixtures"
@@ -108,7 +108,7 @@ async def test_scrape_max_items_and_zero_items_ok(redis):
 
 async def test_scrape_respects_robots(redis):
     http = client(robots="User-agent: *\nDisallow: /section/\n")
-    with pytest.raises(ProviderError, match="robots"):
+    with pytest.raises(Disallowed, match="robots"):
         await ScrapeProvider(redis=redis, rate_per_min=60000).fetch(topic(), dict(PARAMS), http)
 
 
@@ -124,3 +124,24 @@ async def test_scrape_bad_params(redis):
             await p.fetch(topic(), bad, client())
     with pytest.raises(ProviderError, match="redis"):
         await ScrapeProvider().fetch(topic(), dict(PARAMS), client())
+
+
+async def test_scrape_partial_date_is_none(redis):
+    html = (
+        b'<div class="i"><a href="/a">A</a><b class="d">10 Oct</b></div>'
+        b'<div class="i"><a href="/b">B</a><b class="d">Oct 2024</b></div>'
+        b'<div class="i"><a href="/c">C</a><b class="d">10 Oct 2024</b></div>'
+    )
+    p = {
+        **PARAMS,
+        "item_selector": ".i",
+        "link_selector": "a",
+        "title_selector": "a",
+        "date_selector": ".d",
+    }
+    items = await ScrapeProvider(redis=redis, rate_per_min=60000).fetch(topic(), p, client(html))
+    assert [i.published_at for i in items] == [None, None, datetime(2024, 10, 10, tzinfo=UTC)]
+    # a format without a year is also partial
+    p["date_format"] = "%d %b"
+    items = await ScrapeProvider(redis=redis, rate_per_min=60000).fetch(topic(), p, client(html))
+    assert items[0].published_at is None

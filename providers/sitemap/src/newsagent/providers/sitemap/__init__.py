@@ -31,7 +31,7 @@ from defusedxml import ElementTree as SafeET
 from newsagent.common.netguard import USER_AGENT
 from newsagent.contracts.config import TopicConfig
 from newsagent.plugins.polite import PoliteFetcher
-from newsagent.plugins.provider import ProviderError, ProviderItem
+from newsagent.plugins.provider import Disallowed, ProviderError, ProviderItem
 from redis.asyncio import Redis
 
 log = structlog.get_logger(__name__)
@@ -115,11 +115,14 @@ def _entries(root) -> list[ProviderItem]:
             continue
         news = u.find(f"{NEWS_NS}news")
         title = published = publication = None
+        date_source = "lastmod"
         if news is not None:
             title = _text(news.find(f"{NEWS_NS}title"))
             published = parse_date(_text(news.find(f"{NEWS_NS}publication_date")))
             publication = _text(news.find(f"{NEWS_NS}publication/{NEWS_NS}name"))
-        if published is None:
+        if published is not None:
+            date_source = "news"
+        else:
             published = parse_date(_text(u.find(f"{SM_NS}lastmod")))
         out.append(
             ProviderItem(
@@ -128,7 +131,7 @@ def _entries(root) -> list[ProviderItem]:
                 published_at=published,
                 payload={
                     "publication": publication,
-                    "source": "news" if news is not None else "lastmod",
+                    "source": date_source,
                 },
             )
         )
@@ -137,6 +140,7 @@ def _entries(root) -> list[ProviderItem]:
 
 class SitemapProvider:
     name: ClassVar[str] = "sitemap"
+    needs_redis: ClassVar[bool] = True  # PoliteFetcher: robots cache and per-domain rate limit
 
     def __init__(
         self,
@@ -191,10 +195,23 @@ class SitemapProvider:
                 for el in root.iter(f"{SM_NS}loc")
                 if (c := _http_url(_text(el))) and (urlsplit(c).hostname or "").lower() == host
             ][: self._max_children]
+            failures: list[ProviderError] = []
             for child in children:
-                child_root = _parse(await self._get(polite, child))
+                try:
+                    child_root = _parse(await self._get(polite, child))
+                except ProviderError as e:  # incl. Disallowed: skip just that child
+                    log.warning("sitemap_child_failed", child=child, error=str(e))
+                    failures.append(e)
+                    continue
                 if child_root.tag == f"{SM_NS}urlset":  # nested indexes are not followed
                     items.extend(_entries(child_root))
+            if failures and len(failures) == len(children):
+                exc_type = (
+                    Disallowed
+                    if all(isinstance(f, Disallowed) for f in failures)
+                    else ProviderError
+                )
+                raise exc_type(f"sitemap: all {len(children)} child sitemaps failed: {failures[0]}")
         elif root.tag == f"{SM_NS}urlset":
             items = _entries(root)
         else:

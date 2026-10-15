@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 from newsagent.common.netguard import UnsafeURLError
 from newsagent.common.ratelimit import TokenBucket
-from newsagent.plugins.provider import ProviderError
+from newsagent.plugins.provider import Disallowed
 from protego import Protego
 from redis.asyncio import Redis
 
@@ -109,6 +109,9 @@ class PoliteFetcher:
         return Protego.parse(text).can_fetch(url, token)
 
     def _bucket(self, domain: str, rate: float) -> TokenBucket:
+        # NOTE: the Redis key is per domain only, so callers using different rates for the same
+        # domain share one bucket state (tokens/last refill); each caller's rate only changes
+        # how fast *its* acquire() sees the shared bucket refill.
         k = (domain, rate)
         if k not in self._buckets:
             kw: dict = {"clock": self._clock}
@@ -120,11 +123,11 @@ class PoliteFetcher:
     async def get(self, url: str, *, rate_per_min: float | None = None) -> httpx.Response:
         """Fetch `url` politely.
 
-        Raises ProviderError if robots.txt disallows it, and TimeoutError if the per-domain
+        Raises Disallowed (a ProviderError) if robots.txt disallows it, and TimeoutError if the per-domain
         rate-limit wait would exceed the bucket timeout.
         """
         if not await self.allowed(url):
-            raise ProviderError("disallowed by robots.txt")
+            raise Disallowed("disallowed by robots.txt")
         rate = self._rate if rate_per_min is None else rate_per_min
         await self._bucket(domain_key(url), rate).acquire()
         return await self._http.get(url)

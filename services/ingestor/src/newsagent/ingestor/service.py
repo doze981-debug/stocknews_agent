@@ -28,7 +28,7 @@ from newsagent.contracts.bus import EventBus
 from newsagent.contracts.config import TopicsConfig
 from newsagent.contracts.events import FetchJobV2, RawArticle, TopicLink, parse_fetch_job
 from newsagent.contracts.streams import LINKS, RAW
-from newsagent.plugins.provider import ProviderItem, SourceProvider
+from newsagent.plugins.provider import Disallowed, ProviderItem, SourceProvider
 from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -71,10 +71,13 @@ class Ingestor:
         self._buckets: dict[str, TokenBucket | None] = {}
         self._breakers: dict[str, CircuitBreaker] = {}
 
-    def _breaker(self, provider: str) -> CircuitBreaker:
-        if provider not in self._breakers:
-            self._breakers[provider] = CircuitBreaker(self._redis, provider)
-        return self._breakers[provider]
+    def _breaker(self, provider: str, source_id: str | None = None) -> CircuitBreaker:
+        # Source jobs get one breaker per source: a broken site must not open the circuit for
+        # every other source of the same provider. Query jobs keep the per-provider breaker.
+        name = provider if source_id is None else f"{provider}:{source_id}"
+        if name not in self._breakers:
+            self._breakers[name] = CircuitBreaker(self._redis, name)
+        return self._breakers[name]
 
     def _bucket(self, provider: str, config: TopicsConfig) -> TokenBucket | None:
         if provider not in self._buckets:
@@ -109,7 +112,7 @@ class Ingestor:
             log.warning("unknown_provider", provider=job.provider, job_id=job.job_id)
             return
 
-        breaker = self._breaker(job.provider)
+        breaker = self._breaker(job.provider, job.source_id)
         if await breaker.is_open():
             log.info("circuit_open_skip", provider=job.provider, topic_ids=valid)
             return
@@ -122,6 +125,18 @@ class Ingestor:
         try:
             http = self._catalog_http if job.source_id is not None else self._http
             items = await provider.fetch(topic, job.params, http)
+        except Disallowed as exc:
+            # robots.txt refusal: recorded as a source error, but not a breaker failure.
+            PROVIDER_ERRORS.labels(job.provider).inc()
+            log.warning(
+                "provider_fetch_disallowed",
+                provider=job.provider,
+                topic_ids=valid,
+                source_id=job.source_id,
+                error=repr(exc),
+            )
+            await self._record(job, started, "error", 0, f"robots: {exc}"[:MAX_ERROR_CHARS])
+            return
         except Exception as exc:  # noqa: BLE001 - next scheduled cycle retries (job acked)
             await breaker.record_failure()
             PROVIDER_ERRORS.labels(job.provider).inc()

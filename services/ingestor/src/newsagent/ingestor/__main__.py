@@ -1,7 +1,6 @@
 """Entry point: `python -m newsagent.ingestor`."""
 
 import asyncio
-import inspect
 import socket
 
 from newsagent.common.db.engine import create_engine
@@ -22,10 +21,10 @@ GROUP = "ingestor"
 
 
 def build_provider(cls, redis: Redis):
-    """Instantiate a provider; those that crawl politely (sitemap, scrape) declare a ``redis``
-    constructor parameter and get the process-wide Redis for robots.txt caching and the
-    per-domain rate limit (PoliteFetcher). The HTTP client is still passed per fetch."""
-    if "redis" in inspect.signature(cls).parameters:
+    """Instantiate a provider; those that crawl politely (sitemap, scrape) set the explicit
+    ``needs_redis = True`` ClassVar and get the process-wide Redis for robots.txt caching and
+    the per-domain rate limit (PoliteFetcher). The HTTP client is still passed per fetch."""
+    if getattr(cls, "needs_redis", False):
         return cls(redis=redis)
     return cls()
 
