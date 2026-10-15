@@ -33,6 +33,7 @@ async def main() -> None:
         return True
 
     health = await start_health_server(settings.health_port, {"redis": redis.ping, "db": db_ping})
+    await scheduler.renew_leadership()  # first tick must not wait for the renew loop
     renew = asyncio.create_task(scheduler.renew_loop(stop))
     try:
         await scheduler.run(stop)

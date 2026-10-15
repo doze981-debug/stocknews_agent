@@ -15,6 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 from newsagent.common.db.schema import sources, topic_profiles, topic_sources, topics
@@ -35,7 +36,6 @@ log = structlog.get_logger()
 RENEW_INTERVAL_S = 10
 DEGRADED_FACTOR = 4
 JITTER = (0.9, 1.1)
-CATCHUP_MAX_STEPS = 10_000
 
 # Renew if we own the key, otherwise try to take it (atomic).
 _ACQUIRE_OR_RENEW = """
@@ -81,20 +81,28 @@ class LeaderLock:
         await self._redis.eval(_RELEASE, 1, self.key, self.instance_id)
 
 
+def _check_tz(tz: str) -> None:
+    try:
+        ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise ValueError(f"unknown timezone {tz!r}") from exc
+
+
 def _next_report_slot(report_every: str, tz: str, scheduled: datetime, now: datetime) -> datetime:
-    """First occurrence of the schedule strictly after `now`, walking on from `scheduled`."""
+    """First occurrence of the schedule strictly after `now` (single step, no walk)."""
     schedule = parse_report_every(report_every)
+    _check_tz(tz)  # consistent ValueError for an unknown tz, whatever the schedule kind
     if schedule.kind == "interval":
         assert schedule.period_s is not None
         step = timedelta(seconds=schedule.period_s)
         missed = (now - scheduled) // step + 1
         return scheduled + step * max(1, missed)
-    nxt = next_report_after(schedule, tz, scheduled)
-    for _ in range(CATCHUP_MAX_STEPS):
-        if nxt > now:
-            return nxt
-        nxt = next_report_after(schedule, tz, nxt)
     return next_report_after(schedule, tz, now)
+
+
+def _row_failed(kind: str, **ctx: str) -> None:
+    SCHEDULER_TICK_ERRORS.labels(kind=kind).inc()
+    log.exception("scheduler_row_skipped", kind=kind, **ctx)
 
 
 class DbScheduler:
@@ -161,6 +169,9 @@ class DbScheduler:
         )
         counts: dict[str, int] = {}
         for name, kind, step in steps:
+            if not self.is_leader:  # leadership lost mid-tick: stop publishing
+                counts[name] = 0
+                continue
             try:
                 async with self.engine.begin() as conn:
                     counts[name] = await step(conn, self.clock())
@@ -205,7 +216,7 @@ class DbScheduler:
             )
             .order_by(sources.c.next_fetch_at.asc().nulls_first(), sources.c.id)
             .limit(self.batch)
-            .with_for_update(of=sources, skip_locked=True)
+            .with_for_update(of=sources, skip_locked=True, key_share=True)
         )
         rows = (await conn.execute(due)).mappings().all()
         if not rows:
@@ -225,17 +236,21 @@ class DbScheduler:
             members = subs[r["id"]]
             if not members:  # subscribers vanished between the two reads
                 continue
-            interval = max(r["min_interval_s"], min(f for _, f in members))
-            if r["status"] == "degraded":
-                interval *= DEGRADED_FACTOR
-            job = FetchJobV2(
-                job_id=uuid.uuid4().hex,
-                provider=r["provider"],
-                source_id=r["id"],
-                topic_ids=[t for t, _ in members],
-                params=dict(r["config"]),
-                requested_at=now,
-            )
+            try:
+                interval = max(r["min_interval_s"], min(f for _, f in members))
+                if r["status"] == "degraded":
+                    interval *= DEGRADED_FACTOR
+                job = FetchJobV2(
+                    job_id=uuid.uuid4().hex,
+                    provider=r["provider"],
+                    source_id=r["id"],
+                    topic_ids=[t for t, _ in members],
+                    params=dict(r["config"]),
+                    requested_at=now,
+                )
+            except Exception:  # noqa: BLE001 - poison row: skip it, never block the batch
+                _row_failed("source", source_id=r["id"])
+                continue
             await conn.execute(
                 update(sources)
                 .where(sources.c.id == r["id"])
@@ -262,29 +277,32 @@ class DbScheduler:
             .where(topics.c.status == "active", topics.c.next_query_fetch_at <= now)
             .order_by(topics.c.next_query_fetch_at, topics.c.id)
             .limit(self.batch)
-            .with_for_update(of=topics, skip_locked=True)
+            .with_for_update(of=topics, skip_locked=True, key_share=True)
         )
         published = 0
         for r in (await conn.execute(due)).mappings().all():
             try:
                 profile = TopicProfile.model_validate(r["profile"])
-            except ValueError as exc:  # corrupt profile: skip this topic, keep the others going
-                log.error("query_profile_invalid", topic_id=r["id"], error=str(exc))
+                jobs = [
+                    FetchJobV2(
+                        job_id=uuid.uuid4().hex,
+                        provider=provider,
+                        source_id=None,
+                        topic_ids=[r["id"]],
+                        params=params,
+                        requested_at=now,
+                    )
+                    for provider, params in provider_map(profile, r["fetch_every_s"]).items()
+                ]
+            except Exception:  # noqa: BLE001 - corrupt profile: skip this topic, keep the others going
+                _row_failed("query", topic_id=r["id"])
                 continue
             await conn.execute(
                 update(topics)
                 .where(topics.c.id == r["id"])
                 .values(next_query_fetch_at=now + self._jitter(r["fetch_every_s"]))
             )
-            for provider, params in provider_map(profile, r["fetch_every_s"]).items():
-                job = FetchJobV2(
-                    job_id=uuid.uuid4().hex,
-                    provider=provider,
-                    source_id=None,
-                    topic_ids=[r["id"]],
-                    params=params,
-                    requested_at=now,
-                )
+            for job in jobs:
                 await self._publish(streams.JOBS, job, job.job_id)
                 published += 1
         return published
@@ -297,24 +315,21 @@ class DbScheduler:
             .where(topics.c.status == "active", topics.c.next_report_at <= now)
             .order_by(topics.c.next_report_at, topics.c.id)
             .limit(self.batch)
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, key_share=True)
         )
         published = 0
         for r in (await conn.execute(due)).mappings().all():
             scheduled = r["next_report_at"]
             try:
                 following = _next_report_slot(r["report_every"], r["report_tz"], scheduled, now)
-            except ValueError as exc:  # invalid tz / schedule: must not crash the tick
-                log.error("report_schedule_invalid", topic_id=r["id"], error=str(exc))
+                request = ReportRequest(topic_id=r["id"], scheduled_at=scheduled)
+            except Exception:  # noqa: BLE001 - invalid tz / schedule: must not crash or block the tick
+                _row_failed("report", topic_id=r["id"])
                 continue
             await conn.execute(
                 update(topics).where(topics.c.id == r["id"]).values(next_report_at=following)
             )
             # One request for the FIRST missed slot: catch-up without a burst.
-            await self._publish(
-                streams.REPORT_REQUESTS,
-                ReportRequest(topic_id=r["id"], scheduled_at=scheduled),
-                r["id"],
-            )
+            await self._publish(streams.REPORT_REQUESTS, request, r["id"])
             published += 1
         return published

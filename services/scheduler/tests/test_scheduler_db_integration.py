@@ -358,3 +358,49 @@ async def test_corrupt_profile_skipped_others_scheduled(engine, redis, conn, own
     sched, bus = make(engine, redis)
     assert (await sched.tick())["query_jobs"] == 2
     assert {j.topic_ids[0] for j in bus.of(streams.JOBS)} == {"t-ok"}
+
+
+async def test_cron_catchup_across_dst_switch_europe_rome(engine, redis, conn, owner):
+    # Rome switches CET -> CEST on 2026-03-29: 07:00 local is 06:00Z before, 05:00Z after.
+    now = datetime(2026, 3, 30, 12, 0, tzinfo=UTC)
+    await seed_topic(
+        conn,
+        owner,
+        "t-1",
+        report_every="cron:0 7 * * *",
+        report_tz="Europe/Rome",
+        next_report=datetime(2026, 3, 27, 6, 0, tzinfo=UTC),
+        next_query=now + timedelta(hours=1),
+    )
+    await conn.commit()
+    sched = DbScheduler(
+        engine, RecordingBus(), LeaderLock(redis, instance_id="a"), clock=lambda: now
+    )
+    sched.is_leader = True
+    assert (await sched.tick())["reports"] == 1
+    async with engine.connect() as c:
+        nxt = (await c.execute(select(topics.c.next_report_at))).scalar_one()
+    assert nxt == datetime(2026, 3, 31, 5, 0, tzinfo=UTC)
+
+
+async def test_leadership_lost_stops_ticking(engine, redis, conn, owner):
+    await seed_source(conn, "s1")
+    await seed_topic(conn, owner, "t-1", source_ids=["s1"], next_report=NOW - timedelta(minutes=1))
+    await conn.commit()
+    sched, bus = make(engine, redis)
+    sched.is_leader = False
+    assert await sched.tick() == {"source_jobs": 0, "query_jobs": 0, "reports": 0}
+    assert bus.published == []
+
+    holder: list[DbScheduler] = []
+
+    class LosingBus(RecordingBus):
+        async def publish(self, stream, event):
+            holder[0].is_leader = False  # leadership lost while the first step publishes
+            return await super().publish(stream, event)
+
+    sched2, bus2 = make(engine, redis, LosingBus())
+    holder.append(sched2)
+    counts = await sched2.tick()
+    assert counts == {"source_jobs": 1, "query_jobs": 0, "reports": 0}
+    assert bus2.of(streams.REPORT_REQUESTS) == []
