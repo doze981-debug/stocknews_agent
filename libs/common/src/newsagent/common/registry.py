@@ -87,6 +87,9 @@ class _Snapshot:
     addresses: dict[str, dict[str, str]] = field(default_factory=dict)
     alerts_enabled: frozenset[str] = frozenset()
     user_budgets: dict[str, float] = field(default_factory=dict)
+    # Verified channel refs ("kind:name") of EVERY user, also those without an active topic
+    # (e.g. a pending report of a paused topic is still delivered to its owner).
+    channels: dict[str, list[str]] = field(default_factory=dict)
 
 
 def provider_map(profile: TopicProfile, fetch_every_s: int) -> dict[str, dict[str, Any]]:
@@ -270,6 +273,7 @@ async def _build_snapshot(conn: AsyncConnection, limits: dict[str, ProviderLimit
         addresses,
         frozenset(alerts_on),
         user_budgets,
+        {u: list(c) for u, c in alert_channels.items()},
     )
 
 
@@ -302,6 +306,15 @@ class TopicRegistry:
 
     def owner_of(self, topic_id: str) -> str | None:
         return self._snap.owners.get(topic_id)
+
+    def channels_of(self, owner: str) -> list[str] | None:
+        """Verified channel refs of a user, whether or not they own an active topic; None when
+        the snapshot knows neither channels nor an active topic of theirs (maybe stale)."""
+        snap = self._snap
+        chans = snap.channels.get(owner)
+        if chans is not None:
+            return list(chans)
+        return [] if owner in snap.owners.values() else None
 
     def profile_version(self, topic_id: str) -> int | None:
         return self._snap.versions.get(topic_id)

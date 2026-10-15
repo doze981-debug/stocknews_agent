@@ -608,6 +608,8 @@ def build_v1_router(
             already = topic.status == "deleted"
             if not already:
                 await tr.update_topic(conn, topic.id, status="deleted", updated_at=now)
+                # A report left `pending` (built, not yet delivered) is never sent now.
+                await tr.fail_pending_reports(conn, topic.id, "topic_deleted", now)
         if not already:
             await publish_event(topic, "deleted", now)
         return Response(status_code=204)

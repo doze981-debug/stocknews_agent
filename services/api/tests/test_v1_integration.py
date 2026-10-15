@@ -400,6 +400,26 @@ async def mkreport(engine, topic_id, owner_id, article_id):
     return rid
 
 
+async def test_delete_topic_fails_its_pending_report(http, db, redis):
+    a, h = await mkuser(db, "a@x.io")
+    tid = await mktopic(db, a, "gone-0001")
+    rid = await mkreport(db, tid, a.id, "art-1")
+    assert (await http.delete(f"/v1/topics/{tid}", headers=h)).status_code == 204
+    async with db.connect() as c:
+        status = (
+            await c.execute(text("SELECT status FROM reports WHERE id=:r"), {"r": rid})
+        ).scalar_one()
+        runs = (
+            await c.execute(
+                text("SELECT kind, status, stats FROM topic_runs WHERE topic_id=:t"), {"t": tid}
+            )
+        ).all()
+    assert status == "failed"
+    assert [(k, st, stats["error"], stats["report_id"]) for k, st, stats in runs] == [
+        ("report", "failed", "topic_deleted", str(rid))
+    ]
+
+
 async def test_owner_isolation_and_shared_source(http, db, redis):
     a, ha = await mkuser(db, "a@x.io")
     b, hb = await mkuser(db, "b@x.io")

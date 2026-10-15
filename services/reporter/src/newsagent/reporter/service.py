@@ -175,8 +175,14 @@ class Reporter:
                 return
             topic, start, end, pending = state
             if pending is not None:
+                # Finalized whatever the status: its content was built while the topic was
+                # active, and a paused topic must not keep it pending until a resume.
+                # (Deleting a topic fails its pending report in the API, spec M2.)
                 log.info("report_redeliver_pending", report_id=str(pending.id))
                 await self._finalize(pending, topic)
+            if topic.status != "active":
+                log.info("report_skipped_inactive", topic_id=topic.id, status=topic.status)
+                return
             if end <= start:
                 log.info(
                     "report_window_already_covered",
@@ -197,6 +203,9 @@ class Reporter:
             if state is None:
                 return None
             topic, start, end, _ = state
+            if topic.status != "active":
+                log.info("report_skipped_inactive", topic_id=topic.id, status=topic.status)
+                return None
             if end <= start:
                 return None
             return await self._build(topic, start, end)
@@ -228,13 +237,15 @@ class Reporter:
     async def _load(
         self, topic_id: str, scheduled_at: datetime
     ) -> tuple[tr.TopicRow, datetime, datetime, tr.ReportRow | None] | None:
-        """Topic, window and the last window's report if still `pending`; None if inactive."""
+        """Topic, window and the last window's report if still `pending` (whatever the topic's
+        status: callers skip building for inactive topics); None for an unknown or deleted
+        topic."""
         async with self._engine.connect() as conn:
             topic = await tr.get_topic(conn, topic_id, owner_id=None)  # internal service read
             if topic is None:
                 log.warning("report_unknown_topic", topic_id=topic_id)
                 return None
-            if topic.status != "active":
+            if topic.status == "deleted":
                 log.info("report_skipped_inactive", topic_id=topic_id, status=topic.status)
                 return None
             pending = None
@@ -500,11 +511,11 @@ class Reporter:
     async def _channels(self, owner: str) -> list[str]:
         """The owner's verified channels only (never another user's)."""
         for attempt in range(2):
-            try:
-                return list(self._registry.current().tenant(owner).alert_channels)
-            except KeyError:
-                if attempt == 0:
-                    await self._registry.refresh()  # topic just activated: snapshot is stale
+            channels = self._registry.channels_of(owner)
+            if channels is not None:
+                return channels
+            if attempt == 0:
+                await self._registry.refresh()  # topic just activated: snapshot is stale
         return []
 
     async def _finalize(self, report: tr.ReportRow, topic: tr.TopicRow) -> str:

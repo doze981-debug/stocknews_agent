@@ -716,6 +716,34 @@ async def test_crash_between_commit_and_send_redelivers_pending(engine, conn, re
     assert len(notifier.sent) == 2
 
 
+async def test_pending_report_of_paused_topic_finalized_on_next_request(engine, conn, redis):
+    owner, _ = await seed_users(conn)
+    await seed_topic(conn, owner.id)
+    await conn.commit()
+    await seed_article(engine, "a", T0 + H / 2)
+    sched = T0 + H + LAG
+    reporter, registry, notifier = await make_reporter(engine, redis, clock=lambda: sched)
+
+    async def crash(*_a, **_kw):
+        raise RuntimeError("worker died")
+
+    reporter._deliver = crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await reporter.handle(request(TID, sched))
+    del reporter._deliver
+    async with engine.begin() as c:  # the user pauses the topic before the redelivery
+        await c.execute(topics.update().where(topics.c.id == TID).values(status="paused"))
+    await registry.refresh()
+    assert registry.current().topics == []
+    # the owner has no active topic left: channels still resolve for the pending report
+    await reporter.handle(request(TID, sched))
+    (report,) = await all_reports(engine)
+    assert report["status"] == "sent"
+    assert sorted(ch.partition(":")[0] for ch, *_ in notifier.sent) == ["email", "telegram"]
+    await reporter.handle(request(TID, sched + H))  # paused: nothing new is built
+    assert len(await all_reports(engine)) == 1 and len(notifier.sent) == 2
+
+
 async def test_pending_report_delivered_before_next_window(engine, conn, redis):
     owner, _ = await seed_users(conn)
     await seed_topic(conn, owner.id)

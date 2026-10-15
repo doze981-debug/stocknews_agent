@@ -629,6 +629,32 @@ async def insert_report(
     return True
 
 
+async def fail_pending_reports(
+    conn: AsyncConnection, topic_id: str, error: str, at: datetime
+) -> int:
+    """Mark the topic's `pending` reports `failed` (e.g. the topic was deleted before they were
+    delivered), with a `report` topic run carrying `error`. Returns how many were failed."""
+    ids = (
+        await conn.execute(
+            update(reports)
+            .where(reports.c.topic_id == topic_id, reports.c.status == "pending")
+            .values(status="failed")
+            .returning(reports.c.id, reports.c.n_items)
+        )
+    ).all()
+    for report_id, n_items in ids:
+        await add_topic_run(
+            conn,
+            topic_id,
+            "report",
+            at,
+            at,
+            "failed",
+            {"report_id": str(report_id), "n_items": n_items, "error": error},
+        )
+    return len(ids)
+
+
 async def list_reports(conn: AsyncConnection, topic_id: str, limit: int) -> list[ReportRow]:
     stmt = (
         select(*reports.c)
