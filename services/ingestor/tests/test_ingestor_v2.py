@@ -15,9 +15,10 @@ from newsagent.contracts.events import (
     FetchJob,
     FetchJobV2,
     RawArticle,
+    SourceHealthEvent,
     TopicLink,
 )
-from newsagent.contracts.streams import LINKS, RAW
+from newsagent.contracts.streams import LINKS, OPS, RAW
 from newsagent.contracts.topics import SourceSpec
 from newsagent.ingestor.service import Ingestor
 from newsagent.plugins.provider import Disallowed, ProviderError, ProviderItem
@@ -416,3 +417,47 @@ async def test_robots_disallow_recorded_as_error_with_reason(engine, conn, fredi
     assert [(r.status, r.n_items) for r in rows] == [("error", 0)]
     assert rows[0].error.startswith("robots:")
     assert await fredis.get("cb:fake:s1:fails") is None
+
+
+class FailingOpsBus(FakeBus):
+    async def publish(self, stream: str, event) -> str:
+        if stream == OPS:
+            raise ConnectionError("redis down")
+        return await super().publish(stream, event)
+
+
+@pytest.mark.integration
+async def test_transition_emits_event_once(engine, conn, fredis, http):
+    await tr.upsert_source(conn, _spec("s1"), "seed")
+    await conn.commit()
+    bus = FakeBus()
+    bad = FakeProvider(error=ProviderError("boom https://x.test/rss?apikey=SECRET"))
+    ing = make(fredis, http, bad, _config("t1"), bus=bus, engine=engine)
+    for _ in range(7):  # 5 failures degrade the source; the next ones do not re-emit
+        await fredis.delete("cb:fake:s1:fails", "cb:fake:s1:open_until")
+        await ing.handle_job(v2(["t1"]))
+    events = bus.on(OPS)
+    assert len(events) == 1
+    ev = events[0]
+    assert isinstance(ev, SourceHealthEvent)
+    assert (ev.source_id, ev.old_status, ev.new_status) == ("s1", "active", "degraded")
+    assert ev.at == NOW and "boom" in ev.reason and "SECRET" not in ev.reason
+
+
+@pytest.mark.integration
+async def test_publish_failure_is_best_effort(engine, conn, fredis, http):
+    await tr.upsert_source(conn, _spec("s1"), "seed")
+    await conn.commit()
+    bus = FailingOpsBus()
+    bad = FakeProvider(error=ProviderError("boom"))
+    ing = make(fredis, http, bad, _config("t1"), bus=bus, engine=engine)
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(5):
+            await fredis.delete("cb:fake:s1:fails", "cb:fake:s1:open_until")
+            await ing.handle_job(v2(["t1"]))  # never raises
+    assert [e["event"] for e in logs].count("source_health_publish_failed") == 1
+    status = (await conn.execute(text("select status from sources where id='s1'"))).scalar_one()
+    assert status == "degraded"
+    good = FakeProvider([item("https://example.com/z", "Z")])
+    await make(fredis, http, good, _config("t1"), bus=bus, engine=engine).handle_job(v2(["t1"]))
+    assert [r.title for r in bus.on(RAW)] == ["Z"]  # article flow untouched

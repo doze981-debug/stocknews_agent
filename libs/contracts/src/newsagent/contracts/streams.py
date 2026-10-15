@@ -9,6 +9,7 @@ DLQ = "news.dlq"
 TOPICS = "news.topics"
 PROFILE_REQUESTS = "news.profile_requests"
 REPORT_REQUESTS = "news.report_requests"
+OPS = "news.ops"
 
 # Approximate trim (XADD MAXLEN ~) per stream: bounded so Redis memory stays predictable.
 DEFAULT_MAXLEN = 10_000
@@ -23,6 +24,7 @@ MAXLEN_BY_STREAM: dict[str, int] = {
     TOPICS: DEFAULT_MAXLEN,
     PROFILE_REQUESTS: DEFAULT_MAXLEN,
     REPORT_REQUESTS: DEFAULT_MAXLEN,
+    OPS: DEFAULT_MAXLEN,
 }
 
 

@@ -3,9 +3,11 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from newsagent.common.db import repository as repo
+from newsagent.common.db import topics_repo as tr
+from newsagent.common.registry import channel_name
 from newsagent.contracts.config import TenantConfig, TopicConfig, TopicsConfig
-from newsagent.contracts.events import AlertCandidate
-from newsagent.sink_alert.service import AlertSink
+from newsagent.contracts.events import AlertCandidate, SourceHealthEvent
+from newsagent.sink_alert.service import AlertSink, OpsSink
 
 pytestmark = pytest.mark.integration
 
@@ -212,3 +214,59 @@ async def test_notifier_reads_live_address_book():
         book["me"] = "123"  # address appears after construction (registry refresh)
         await notifier.send("telegram:me", "s", "hello")
     assert len(sent) == 1 and b"123" in sent[0]
+
+
+def ops_event(old="active", new="degraded", reason="boom", sid="s1") -> dict:
+    return SourceHealthEvent(
+        source_id=sid, old_status=old, new_status=new, reason=reason, at=T
+    ).model_dump(mode="json")
+
+
+async def ops_setup(engine, redis, conn):
+    """An admin with a verified telegram channel and an unverified email, plus a plain user."""
+    admin = await tr.create_user(conn, "admin@example.com", role="admin")
+    user = await tr.create_user(conn, "user@example.com")
+    await tr.add_channel(conn, admin.id, "telegram", "111", True)
+    await tr.add_channel(conn, admin.id, "email", "admin@example.com", False)
+    await tr.add_channel(conn, user.id, "telegram", "222", True)
+    await conn.commit()
+    book = {
+        "telegram": {
+            channel_name(admin.id, "telegram", "111"): "111",
+            channel_name(user.id, "telegram", "222"): "222",
+        },
+        "email": {},
+    }
+    n = FakeNotifier()
+    return OpsSink(engine, redis, n, lambda kind: book[kind]), n, admin
+
+
+async def test_admin_notified(engine, redis, conn):
+    s, n, admin = await ops_setup(engine, redis, conn)
+    await s.handle(ops_event())
+    assert [c for c, *_ in n.sent] == [f"telegram:{channel_name(admin.id, 'telegram', '111')}"]
+    assert n.sent[0][2] == "[newsagent] fonte s1 active\u2192degraded: boom"
+    assert 0 < await redis.ttl("ops:s1:degraded") <= 21600
+    await s.handle(ops_event())  # same transition again: deduplicated
+    assert len(n.sent) == 1
+
+
+async def test_recovery_notified(engine, redis, conn):
+    s, n, _ = await ops_setup(engine, redis, conn)
+    await s.handle(ops_event())
+    await s.handle(ops_event("degraded", "active", "recovered: fetch returned items"))
+    assert len(n.sent) == 2
+    assert (
+        n.sent[1][2] == "[newsagent] fonte s1 degraded\u2192active: recovered: fetch returned items"
+    )
+
+
+async def test_ops_send_failure_releases_dedup(engine, redis, conn):
+    s, n, admin = await ops_setup(engine, redis, conn)
+    n.fail_on = f"telegram:{channel_name(admin.id, 'telegram', '111')}"
+    with pytest.raises(RuntimeError):
+        await s.handle(ops_event())
+    assert not await redis.exists("ops:s1:degraded")
+    n.fail_on = None
+    await s.handle(ops_event())
+    assert len(n.sent) == 1

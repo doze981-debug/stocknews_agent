@@ -1,16 +1,19 @@
 """Alert delivery with idempotency, per-cluster cooldown and per-topic hourly rate limit."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from html import escape
 from typing import Any
 
 import structlog
 from newsagent.common.db import repository as repo
+from newsagent.common.db import topics_repo
+from newsagent.common.metrics import OPS_NOTIFICATIONS
 from newsagent.common.notify import Notifier
+from newsagent.common.registry import channel_name
 from newsagent.common.settings import utcnow
 from newsagent.contracts.config import TopicsConfig
-from newsagent.contracts.events import AlertCandidate
+from newsagent.contracts.events import AlertCandidate, SourceHealthEvent
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -19,6 +22,7 @@ log = structlog.get_logger()
 SINK = "alert"
 COOLDOWN_S = 21600
 RATE_WINDOW_S = 3600
+OPS_DEDUP_TTL_S = 21600
 
 
 def _always(_topic_id: str) -> bool:
@@ -122,3 +126,67 @@ class AlertSink:
         await self._notifier.send(channel, subject, text, html)
         async with self._engine.begin() as conn:
             await repo.record_delivery(conn, sink, a.article_id, a.tenant, "sent", {})
+
+
+class OpsSink:
+    """Delivers source health events (`news.ops`) to the verified channels of admin users."""
+
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        redis: Redis,
+        notifier: Notifier,
+        addresses: Callable[[str], Mapping[str, str]],
+    ) -> None:
+        self._engine = engine
+        self._redis = redis
+        self._notifier = notifier
+        self._addresses = addresses  # kind -> live channel name -> address book
+
+    async def _admin_channels(self) -> list[str]:
+        async with self._engine.connect() as conn:
+            rows = await topics_repo.list_admin_channels(conn)
+        out: list[str] = []
+        for user_id, kind, address in rows:
+            name = channel_name(user_id, kind, address)
+            try:
+                known = name in self._addresses(kind)
+            except ValueError:  # channel kind without an address book
+                known = False
+            if known:  # the registry snapshot is what the notifier resolves names from
+                out.append(f"{kind}:{name}")
+        return out
+
+    async def handle(self, payload: dict[str, Any]) -> None:
+        ev = SourceHealthEvent.model_validate(payload)
+        key = f"ops:{ev.source_id}:{ev.new_status}"
+        if not await self._redis.set(key, 1, nx=True, ex=OPS_DEDUP_TTL_S):
+            OPS_NOTIFICATIONS.labels(ev.new_status, "deduped").inc()
+            log.info("ops_notification_deduped", source_id=ev.source_id, status=ev.new_status)
+            return
+        try:
+            channels = await self._admin_channels()
+            if not channels:
+                # Nobody to tell: do not hold the dedup window for a later-added admin.
+                await self._redis.delete(key)
+                OPS_NOTIFICATIONS.labels(ev.new_status, "no_recipients").inc()
+                log.warning("ops_notification_no_admin_channels", source_id=ev.source_id)
+                return
+            text = f"[newsagent] fonte {ev.source_id} {ev.old_status}\u2192{ev.new_status}: {ev.reason}"
+            subject = f"newsagent: fonte {ev.source_id} {ev.new_status}"
+            html = f"<p>{escape(text)}</p>"
+            sent = 0
+            for channel in channels:
+                try:
+                    await self._notifier.send(channel, subject, text, html)
+                    sent += 1
+                except Exception:
+                    log.exception("ops_notification_send_failed", channel=channel)
+            if sent == 0:
+                raise RuntimeError("ops notification failed on every channel")
+        except BaseException:
+            await self._redis.delete(key)  # let the redelivery try again
+            OPS_NOTIFICATIONS.labels(ev.new_status, "failed").inc()
+            raise
+        OPS_NOTIFICATIONS.labels(ev.new_status, "sent").inc()
+        log.info("ops_notification_sent", source_id=ev.source_id, status=ev.new_status)

@@ -114,6 +114,16 @@ class AlertCandidate(_Event):
     enriched_at: UtcDatetime
 
 
+class SourceHealthEvent(_Event):
+    """A catalog source changed health status (e.g. active -> degraded, degraded -> active)."""
+
+    source_id: str
+    old_status: str
+    new_status: str
+    reason: str
+    at: UtcDatetime
+
+
 class DeadLetter(_Event):
     stream: str
     message_id: str

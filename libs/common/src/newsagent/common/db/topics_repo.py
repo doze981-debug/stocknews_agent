@@ -174,6 +174,17 @@ async def list_channels(conn: AsyncConnection, user_id: UUID) -> list[tuple[str,
     return [(k, a) for k, a in (await conn.execute(stmt)).all()]
 
 
+async def list_admin_channels(conn: AsyncConnection) -> list[tuple[UUID, str, str]]:
+    """Verified channels `(user_id, kind, address)` of every admin user, in a stable order."""
+    stmt = (
+        select(user_channels.c.user_id, user_channels.c.kind, user_channels.c.address)
+        .select_from(user_channels.join(users, users.c.id == user_channels.c.user_id))
+        .where(users.c.role == "admin", user_channels.c.verified.is_(True))
+        .order_by(user_channels.c.user_id, user_channels.c.kind, user_channels.c.address)
+    )
+    return [(u, k, a) for u, k, a in (await conn.execute(stmt)).all()]
+
+
 async def get_admin_user(conn: AsyncConnection) -> UserRow | None:
     """The oldest admin user (target of the phase-1 `API_KEY` alias)."""
     stmt = (
@@ -489,8 +500,10 @@ async def record_source_fetch(
     status: Literal["ok", "error"],
     n_items: int,
     error: str | None,
-) -> str:
-    """Record a fetch and apply the health rules (spec 5.6). Returns the new source status.
+) -> tuple[str, str] | None:
+    """Record a fetch and apply the health rules (spec 5.6).
+
+    Returns the status transition `(old, new)`, or None when the status did not change.
 
     Time is taken from `finished_at` (injectable clock). Rules: 5 consecutive failures ->
     degraded; a scrape source with no non-empty fetch for 24h -> degraded; a successful
@@ -522,7 +535,7 @@ async def record_source_fetch(
     last_success = finished_at if ok else row["last_success_at"]
     last_nonempty = finished_at if nonempty else row["last_nonempty_at"]
 
-    new_status = row["status"]
+    old_status = new_status = row["status"]
     if new_status != "disabled":
         stale_since = last_nonempty if last_nonempty is not None else row["created_at"]
         scrape_stale = row["access"] == "scrape" and stale_since < finished_at - SCRAPE_STALE_AFTER
@@ -541,7 +554,7 @@ async def record_source_fetch(
             last_nonempty_at=last_nonempty,
         )
     )
-    return new_status
+    return (old_status, new_status) if new_status != old_status else None
 
 
 # ------------------------------------------------------------------ runs, reports, feedback

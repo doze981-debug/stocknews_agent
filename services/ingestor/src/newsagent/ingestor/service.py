@@ -5,6 +5,7 @@ catalog source). Topic configuration is read live through `config_provider` (the
 TopicRegistry snapshot); catalog-source fetches are recorded in `source_fetches`.
 """
 
+import re
 from collections.abc import Callable
 from datetime import datetime
 
@@ -26,8 +27,14 @@ from newsagent.common.settings import utcnow
 from newsagent.common.urls import article_id_for, canonicalize_url, source_domain
 from newsagent.contracts.bus import EventBus
 from newsagent.contracts.config import TopicsConfig
-from newsagent.contracts.events import FetchJobV2, RawArticle, TopicLink, parse_fetch_job
-from newsagent.contracts.streams import LINKS, RAW
+from newsagent.contracts.events import (
+    FetchJobV2,
+    RawArticle,
+    SourceHealthEvent,
+    TopicLink,
+    parse_fetch_job,
+)
+from newsagent.contracts.streams import LINKS, OPS, RAW
 from newsagent.plugins.provider import Disallowed, ProviderItem, SourceProvider
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -37,7 +44,18 @@ SEEN_TTL_S = 7 * 24 * 3600
 MAX_ERROR_CHARS = 500
 UNKNOWN_SOURCE = "unknown"  # metric label for source ids absent from the catalog
 
+_URL_QUERY_RE = re.compile(r"\?[^\s'\")>]*")  # query strings may carry API keys
+
 log = structlog.get_logger(__name__)
+
+
+def _health_reason(new_status: str, error: str | None) -> str:
+    """Operator-facing reason: the (already truncated) fetch error without URL query strings."""
+    if error:
+        return _URL_QUERY_RE.sub("?…", error)[:MAX_ERROR_CHARS]
+    if new_status == "active":
+        return "recovered: fetch returned items"
+    return "no new items for over 24h"
 
 
 def _no_version(_topic_id: str) -> int | None:
@@ -183,7 +201,7 @@ class Ingestor:
                     log.warning("source_fetch_unknown_source", source_id=job.source_id)
                     return
                 label = job.source_id
-                new_status = await topics_repo.record_source_fetch(
+                transition = await topics_repo.record_source_fetch(
                     conn, job.source_id, started, self._clock(), status, n_items, error
                 )
                 degraded = (
@@ -194,12 +212,31 @@ class Ingestor:
                     )
                 ).scalar_one()
             SOURCES_DEGRADED.set(degraded)
-            if new_status == "degraded" and previous != "degraded":
-                log.warning("source_degraded", source_id=job.source_id, status=status)
+            if transition is not None:
+                old, new = transition
+                if new == "degraded":
+                    log.warning("source_degraded", source_id=job.source_id, status=status)
+                await self._publish_health(job.source_id, old, new, error)
         except Exception:
             log.exception("source_fetch_record_failed", source_id=job.source_id)
         finally:
             SOURCE_FETCH_TOTAL.labels(label, status).inc()
+
+    async def _publish_health(self, source_id: str, old: str, new: str, error: str | None) -> None:
+        """Announce a status transition on `news.ops` (best effort, never affects the flow)."""
+        try:
+            await self._bus.publish(
+                OPS,
+                SourceHealthEvent(
+                    source_id=source_id,
+                    old_status=old,
+                    new_status=new,
+                    reason=_health_reason(new, error),
+                    at=self._clock(),
+                ),
+            )
+        except Exception:
+            log.exception("source_health_publish_failed", source_id=source_id)
 
     async def _process_item(
         self, job: FetchJobV2, topic_ids: list[str], versions: dict[str, int], item: ProviderItem

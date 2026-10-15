@@ -56,6 +56,11 @@ SOURCE_FETCH_TOTAL = Counter(
     "Catalog source fetches recorded by the ingestor",
     ["source_id", "status"],  # status: ok, error
 )
+OPS_NOTIFICATIONS = Counter(
+    "ops_notifications",
+    "Source health notifications handled by sink_alert, by new status and outcome",
+    ["new_status", "result"],  # result: sent, deduped, no_recipients, failed
+)
 SOURCES_DEGRADED = Gauge("sources_degraded", "Catalog sources currently in status 'degraded'")
 TOPICS_ACTIVE = Gauge("topics_active", "Active topics with a profile in the registry snapshot")
 REPORTS_TOTAL = Counter(

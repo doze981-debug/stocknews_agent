@@ -12,12 +12,13 @@ from newsagent.common.registry import registry_from_settings
 from newsagent.common.settings import get_settings
 from newsagent.common.worker import install_signal_handlers, run_consumer
 from newsagent.contracts.bus import RedisStreamsBus
-from newsagent.contracts.streams import ALERTS
-from newsagent.sink_alert.service import AlertSink
+from newsagent.contracts.streams import ALERTS, OPS
+from newsagent.sink_alert.service import AlertSink, OpsSink
 from redis.asyncio import Redis
 from sqlalchemy import text
 
 GROUP = "sink_alert"
+OPS_GROUP = "sink_alert_ops"
 
 
 async def main() -> None:
@@ -48,9 +49,11 @@ async def main() -> None:
     sink = AlertSink(
         engine, redis, registry.current, notifier, alerts_enabled=registry.alerts_enabled
     )
+    ops_sink = OpsSink(engine, redis, notifier, registry.addresses)
     stop = asyncio.Event()
     install_signal_handlers(stop)
     await bus.ensure_group(ALERTS, GROUP)
+    await bus.ensure_group(OPS, OPS_GROUP)
 
     async def pg_ready() -> bool:
         async with engine.connect() as c:
@@ -62,7 +65,25 @@ async def main() -> None:
     )
     try:
         await registry.start()  # inside try: a failed start still cleans up
-        await run_consumer(bus, ALERTS, GROUP, socket.gethostname(), sink.handle, stop=stop)
+        consumer = socket.gethostname()
+        tasks = [
+            asyncio.create_task(
+                run_consumer(bus, ALERTS, GROUP, consumer, sink.handle, stop=stop), name="alerts"
+            ),
+            asyncio.create_task(
+                run_consumer(bus, OPS, OPS_GROUP, consumer, ops_sink.handle, stop=stop),
+                name="ops",
+            ),
+        ]
+        try:
+            # If either consumer dies, stop the other one cleanly and surface the error.
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            stop.set()
+            await asyncio.gather(*tasks)
+        finally:
+            stop.set()
+            for t in tasks:
+                t.cancel()
     finally:
         await health.cleanup()
         await registry.stop()

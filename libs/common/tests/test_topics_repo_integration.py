@@ -96,9 +96,27 @@ async def test_get_topic_owner_isolation(conn):
 
 
 async def fetch(conn, sid, at, status="error", n=0):
-    return await tr.record_source_fetch(
+    """Record a fetch and return the resulting source status."""
+    await tr.record_source_fetch(
         conn, sid, at, at + timedelta(seconds=1), status, n, "boom" if status == "error" else None
     )
+    return (await tr.get_sources(conn, [sid]))[0].status
+
+
+async def test_record_source_fetch_returns_transition(conn):
+    await tr.upsert_source(conn, spec("tr"), "seed")
+    now = datetime.now(UTC)
+    results = []
+    for i in range(5):
+        results.append(
+            await tr.record_source_fetch(
+                conn, "tr", now + timedelta(seconds=i), now + timedelta(seconds=i), "error", 0, "x"
+            )
+        )
+    assert results == [None, None, None, None, ("active", "degraded")]
+    t = now + timedelta(minutes=1)
+    assert await tr.record_source_fetch(conn, "tr", t, t, "ok", 3, None) == ("degraded", "active")
+    assert await tr.record_source_fetch(conn, "tr", t, t, "ok", 3, None) is None
 
 
 async def test_record_source_fetch_degraded_after_5_failures(conn):
