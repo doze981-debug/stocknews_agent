@@ -4,7 +4,9 @@ Decisions (the first two follow the task brief, which wins over RFC 9309 on 4xx)
   * robots.txt fetch fails (transport error, netguard refusal) or any 4xx other than 401/403
     -> allow. A netguard refusal means the page URL is almost certainly unsafe too, and the
     page fetch is blocked by the same client, so allowing here is harmless.
-  * 401/403 -> disallow everything (cached as a synthetic "Disallow: /" rule set).
+  * 401/403 -> disallow everything, but as a *temporary* refusal (cached marker for the robots
+    TTL): access to robots.txt is blocked (WAF, bot challenge, rate-limit 403), not a rule, so
+    the ingestor only degrades the source and never auto-disables it.
   * 5xx/429 -> temporary disallow per RFC 9309 ("unavailable"), remembered briefly under a
     separate key so a flapping host is not hammered.
 Rules are cached as raw text in Redis (`robots:{domain}`), capped at 512 KB.
@@ -23,7 +25,8 @@ from redis.asyncio import Redis
 
 MAX_ROBOTS_BYTES = 512 * 1024
 SERVER_ERROR_TTL_S = 300
-_DISALLOW_ALL = "User-agent: *\nDisallow: /\n"
+# Cached marker for a 401/403 on robots.txt: refused, but treated as temporary (never disables).
+_AUTH_DENIED = "#newsagent:robots-auth-denied\n"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -82,7 +85,10 @@ class PoliteFetcher:
             return ""  # failed fetch -> allow, remembered briefly
         status = resp.status_code
         if status in (401, 403):
-            text = _DISALLOW_ALL
+            # Access to robots.txt itself is denied (WAF / bot challenge / rate-limit 403):
+            # disallow everything, but as a *temporary* refusal so the source only degrades
+            # and recovers, instead of being auto-disabled by the ingestor.
+            text = _AUTH_DENIED
         elif status == 429 or status >= 500:
             await self._redis.set(f"{key}:down", "1", ex=SERVER_ERROR_TTL_S)
             return None
@@ -102,7 +108,7 @@ class PoliteFetcher:
         """True allowed, False forbidden by the rules, None temporarily unavailable (5xx/429)."""
         domain = domain_key(url)
         text = await self._load_robots(url, domain)
-        if text is None:
+        if text is None or text == _AUTH_DENIED:
             return None
         if not text:
             return True
@@ -132,7 +138,7 @@ class PoliteFetcher:
         """
         verdict = await self._verdict(url)
         if verdict is None:
-            raise Disallowed("robots.txt temporarily unavailable", temporary=True)
+            raise Disallowed("robots.txt unavailable or access denied", temporary=True)
         if not verdict:
             raise Disallowed("disallowed by robots.txt")
         rate = self._rate if rate_per_min is None else rate_per_min

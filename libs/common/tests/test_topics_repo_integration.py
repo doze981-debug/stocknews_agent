@@ -329,6 +329,76 @@ async def test_migration_0003_status_reason(pg_url):
             os.environ["DATABASE_URL"] = prev
 
 
+async def test_migration_0003_truncates_long_descriptions(pg_url):
+    """Profiles stored under 0002 (no cap) must be loadable after 0003 (cap 500)."""
+    import json
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    root = Path(__file__).resolve().parents[3]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    prev = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = pg_url
+    long_desc = "x" * 2000
+    body = profile().model_dump(mode="json")
+    body["description"] = long_desc
+    uid, tid = uuid4(), f"t-long-{uuid4().hex[:6]}"
+    now = datetime.now(UTC)
+
+    async def run(sql: str, **params):
+        eng = create_async_engine(pg_url)
+        try:
+            async with eng.begin() as c:
+                res = await c.execute(text(sql), params)
+                return res.all() if res.returns_rows else None
+        finally:
+            await eng.dispose()
+
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, "0002")
+        await run(
+            "INSERT INTO users (id, email, created_at) VALUES (:u, :e, :n)",
+            u=uid,
+            e=f"{uid}@example.com",
+            n=now,
+        )
+        await run(
+            "INSERT INTO topics (id, owner_id, subject, status, report_every, fetch_every_s,"
+            " created_at, updated_at) VALUES (:t, :u, 'long', 'active', '1d', 3600, :n, :n)",
+            t=tid,
+            u=uid,
+            n=now,
+        )
+        await run(
+            "INSERT INTO topic_profiles (topic_id, version, profile, description, created_by,"
+            " validation, created_at) VALUES (:t, 1, CAST(:p AS jsonb), :d, 'llm', '{}', :n)",
+            t=tid,
+            p=json.dumps(body),
+            d=long_desc,
+            n=now,
+        )
+        await asyncio.to_thread(command.upgrade, cfg, "0003")
+        rows = await run(
+            "SELECT description, profile FROM topic_profiles WHERE topic_id = :t", t=tid
+        )
+        desc, prof = rows[0]
+        assert len(desc) == 500
+        assert len(prof["description"]) == 500
+        assert TopicProfile.model_validate(prof).description == "x" * 500
+    finally:
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        await run("DELETE FROM topic_profiles WHERE topic_id = :t", t=tid)
+        await run("DELETE FROM topics WHERE id = :t", t=tid)
+        await run("DELETE FROM users WHERE id = :u", u=uid)
+        if prev is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev
+
+
 async def test_update_topic_clears_status_reason_off_error(conn):
     user = await tr.create_user(conn, "a@example.com")
     await tr.insert_topic(conn, topic_row(user.id))

@@ -189,6 +189,23 @@ async def test_robots_401_disallow_all(redis):
     assert not await f.allowed("https://example.com/a")
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_robots_auth_denied_is_temporary_refusal(redis, status):
+    # A WAF / rate-limit 403 on robots.txt must never look like a real rule refusal:
+    # the ingestor disables sources only on non-temporary Disallowed.
+    f, _, _ = make(redis, robots("", status))
+    with pytest.raises(Disallowed) as exc:
+        await f.get("https://example.com/a")
+    assert exc.value.temporary is True
+
+
+async def test_robots_rule_refusal_is_permanent(redis):
+    f, _, _ = make(redis, robots("User-agent: *\nDisallow: /\n"))
+    with pytest.raises(Disallowed) as exc:
+        await f.get("https://example.com/a")
+    assert exc.value.temporary is False
+
+
 async def test_cache_expiry_refetches(redis):
     f, calls, _ = make(redis, robots(""), robots_ttl_s=10)
     await f.allowed("https://example.com/a")
