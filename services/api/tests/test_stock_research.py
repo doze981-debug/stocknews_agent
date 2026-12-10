@@ -246,7 +246,7 @@ async def test_mcp_standalone_fallback(monkeypatch):
     assert res["ticker"] == "AAPL"
     assert res["fundamentals"]["ttm"]["metrics"]["revenue"]["value"] == 400_000_000_000
 
-    disc = await mcp_server.stock_discuss("AAPL", "Quali sono i rischi?")
+    disc = await mcp_server.stock_discuss("AAPL", "Quali sono i rischi?", use_llm=True)
     assert disc["ticker"] == "AAPL"
     assert disc["llm_available"] is True
 

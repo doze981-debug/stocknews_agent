@@ -87,8 +87,11 @@ mcp = MCPServer(
     title="Newsagent",
     description="Local operations bridge for the Newsagent feed and topic manager.",
     instructions=(
-        "Use read tools before changing a topic. Create a topic only when the user explicitly "
-        "asks to monitor that subject. Article links point to the original source."
+        "Use read tools before changing a topic. For stock research, all numbers, fundamentals, "
+        "validation checks, sentiment scores, and filing excerpts are computed deterministically by "
+        "this server: reason directly over the returned data, passages, and sources with your own "
+        "LLM (use_llm defaults to False so you don't wait on an external local LLM). Article links "
+        "point to the original source."
     ),
 )
 
@@ -240,18 +243,25 @@ async def stock_fundamentals(
 
 @mcp.tool(
     description=(
-        "Discuss a stock report and dynamically expand research (news, fundamentals, or horizon)."
+        "Discuss a stock report and dynamically expand research (news, fundamentals, or horizon). "
+        "Defaults to use_llm=False so the MCP client (Codex/Claude) reasons directly over the "
+        "returned deterministic synthesis, filing passages, and critical news."
     )
 )
 async def stock_discuss(
     ticker: str,
     question: str,
     expand_scope: str = "auto",
+    use_llm: bool = False,
     llm_model: str | None = None,
     llm_api_base: str | None = None,
 ) -> dict[str, Any]:
     symbol = normalize_ticker(ticker)
-    body: dict[str, Any] = {"question": question, "expand_scope": expand_scope}
+    body: dict[str, Any] = {
+        "question": question,
+        "expand_scope": expand_scope,
+        "use_llm": use_llm,
+    }
     if llm_model:
         body["llm_model"] = llm_model
     if llm_api_base:
@@ -268,6 +278,7 @@ async def stock_discuss(
         StockDiscussRequest(
             question=question,
             expand_scope=expand_scope,
+            use_llm=use_llm,
             llm_model=llm_model,
             llm_api_base=llm_api_base,
         ),
@@ -313,15 +324,16 @@ async def stock_filings_list(ticker: str) -> dict[str, Any]:
 
 @mcp.tool(
     description=(
-        "Discover, download, extract, and analyze official SEC EDGAR, ESEF, and Investor Relations "
-        "filings/reports for a stock ticker."
+        "Discover, download, extract, and return key passages from official SEC EDGAR, ESEF, and "
+        "Investor Relations filings/reports. Defaults to use_llm=False so Codex/Claude can analyze "
+        "the extracted passages directly."
     )
 )
 async def stock_filings_discover(
     ticker: str,
     ir_url: str | None = None,
     max_downloads: int = 5,
-    use_llm: bool = True,
+    use_llm: bool = False,
     llm_model: str | None = None,
     llm_api_base: str | None = None,
 ) -> dict[str, Any]:
@@ -350,6 +362,20 @@ async def stock_filings_discover(
             llm_api_base=llm_api_base,
         ),
     )
+
+
+@mcp.tool(
+    description=(
+        "Search relevant passages inside locally archived official filings (SEC EDGAR, ESEF, IR "
+        "PDFs/HTML) for a stock ticker and query."
+    )
+)
+async def stock_filings_search(ticker: str, query: str, limit: int = 5) -> dict[str, Any]:
+    if not 1 <= limit <= 15:
+        raise ValueError("limit must be between 1 and 15")
+    symbol = normalize_ticker(ticker)
+    passages = _standalone_engine()._archive.search_passages(symbol, query, limit=limit)
+    return {"ticker": symbol, "query": query, "passages": passages}
 
 
 @mcp.tool(

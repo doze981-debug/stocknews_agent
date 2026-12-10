@@ -27,6 +27,7 @@ async def test_declares_the_supported_tools() -> None:
         "stock_discuss",
         "stock_filings_discover",
         "stock_filings_list",
+        "stock_filings_search",
         "stock_fundamentals",
         "stock_news_analyze",
         "stock_report",

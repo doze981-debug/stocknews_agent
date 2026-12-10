@@ -73,6 +73,7 @@ class StockDiscussRequest(BaseModel):
     history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
     as_of: date | None = None
     expand_scope: str = Field(default="auto", pattern="^(auto|none|news|fundamentals|horizon)$")
+    use_llm: bool = True
     llm_model: str | None = Field(default=None, max_length=120)
     llm_api_base: str | None = Field(default=None, max_length=250)
 
@@ -1129,11 +1130,15 @@ class StockResearchEngine:
             f"Cronologia:\n<untrusted_data>\n{history_text or 'nessuna'}\n</untrusted_data>\n"
             f"Domanda utente:\n<untrusted_data>\n{prompt_safe(req.question)}\n</untrusted_data>"
         )
-        llm_answer = await _call_llm(
-            self._settings,
-            prompt,
-            model_override=req.llm_model,
-            api_base_override=req.llm_api_base,
+        llm_answer = (
+            await _call_llm(
+                self._settings,
+                prompt,
+                model_override=req.llm_model,
+                api_base_override=req.llm_api_base,
+            )
+            if req.use_llm
+            else None
         )
         discuss_num_check: dict[str, Any] | None = None
         if llm_answer:
@@ -1228,12 +1233,14 @@ class StockResearchEngine:
         ai_report: str | None = None
         llm_enhanced = False
 
-        if req.use_llm and doc_summary["extracted_count"] > 0:
+        passages: list[dict[str, Any]] = []
+        if doc_summary["extracted_count"] > 0:
             passages = self._archive.search_passages(
                 symbol,
                 "revenue operating income net income cash flow guidance outlook risk",
                 limit=5,
             )
+        if req.use_llm and passages:
             safe_sections = json.dumps(doc_summary["highlighted_sections"], ensure_ascii=False)[:4000]
             safe_passages = json.dumps(
                 [
@@ -1273,6 +1280,7 @@ class StockResearchEngine:
         return {
             **res,
             "document_summary": doc_summary,
+            "passages": passages,
             "ai_document_report": ai_report,
             "llm_enhanced": llm_enhanced,
         }
