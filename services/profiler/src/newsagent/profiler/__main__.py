@@ -54,6 +54,7 @@ async def main() -> None:
         settings.llm_fallback_model,
         settings.llm_mock_response,
         unpriced_cost_usd=settings.llm_est_cost_per_call_usd,
+        api_base=settings.llm_api_base,
     )
     profiler = Profiler(engine, bus, redis, http, llm_call, providers, settings=settings)
     stop = asyncio.Event()

@@ -14,3 +14,7 @@ htmlcov/
 # Optional: backups written by the prod backup service
 deploy/backups/
 dump.rdb
+Claude outputs/
+.edgar_cache/
+data/
+

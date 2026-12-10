@@ -108,11 +108,13 @@ class LlmEnricher:
         prompt_path: Path,
         budget: LlmBudget,
         mock_response: str | None = None,
+        api_base: str | None = None,
     ) -> None:
         self._model = model
         self._fallback = fallback
         self._budget = budget
         self._mock = mock_response
+        self._api_base = api_base
         self.prompt_id = prompt_path.stem
         self._prompt_path = prompt_path
         self._prompts: dict[Path, str] = {}
@@ -133,6 +135,8 @@ class LlmEnricher:
             kwargs["response_format"] = {"type": "json_object"}
         if self._mock is not None:
             kwargs["mock_response"] = self._mock
+        if self._api_base:
+            kwargs["api_base"] = self._api_base
         resp = await litellm.acompletion(model, **kwargs)
         try:
             cost = float(litellm.completion_cost(completion_response=resp))

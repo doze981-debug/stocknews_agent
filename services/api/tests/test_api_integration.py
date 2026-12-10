@@ -106,6 +106,16 @@ async def test_health_public(http):
     assert "dlq_depth" in m.text
 
 
+async def test_dashboard_serves_static_assets_without_exposing_article_data(http):
+    dashboard = await http.get("/")
+    assert dashboard.status_code == 200
+    assert "Feed operativo" in dashboard.text
+    assert dashboard.headers["x-robots-tag"] == "noindex, nofollow"
+    assert dashboard.headers["cache-control"] == "no-store"
+    assert (await http.get("/dashboard/styles.css")).status_code == 200
+    assert (await http.get("/dashboard/app.js")).status_code == 200
+
+
 async def test_ready_503_when_redis_down(engine, bus, cfg):
     class Dead:
         async def ping(self):

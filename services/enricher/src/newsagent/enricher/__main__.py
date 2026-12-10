@@ -59,6 +59,7 @@ async def main() -> None:
         settings.prompts_dir / "enrich_v2.md",
         budget,
         settings.llm_mock_response,
+        settings.llm_api_base,
     )
     service = EnricherService(
         bus,

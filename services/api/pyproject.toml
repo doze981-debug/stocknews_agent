@@ -6,12 +6,16 @@ requires-python = ">=3.12"
 dependencies = [
     "newsagent-contracts",
     "newsagent-common",
+    "newsagent-fundamentals",
+    "newsagent-ir-archive",
     "fastapi",
     "uvicorn[standard]",
     "redis",
     "sqlalchemy[asyncio]",
     "prometheus-client",
     "structlog",
+    "mcp>=2.3.0",
+    "httpx>=0.28.1",
 ]
 
 [build-system]
@@ -20,7 +24,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/newsagent"]
+artifacts = ["src/newsagent/api/static/dashboard/**"]
 
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
+newsagent-fundamentals = { workspace = true }
+newsagent-ir-archive = { workspace = true }

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex,nofollow,noarchive">
+    <meta name="description" content="Workstation verticale per analisi titoli: fondamentali SEC EDGAR, sentiment news multi-orizzonte, confronto multi-stock e multi-chat.">
+    <title>StockNews Agent — Workstation Analisi Titoli</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23020617'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='18' fill='%230d9488'%3ES%3C/text%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/dashboard/styles.css?v=19">
+  </head>
+  <body>
+    <a class="skip-link" href="#stock-workstation">Salta alla workstation</a>
+    <header class="masthead">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">S</span><span>STOCKNEWS AGENT</span></div>
+      <nav class="mode-nav" aria-label="Modalita' console">
+        <button type="button" id="nav-tab-stocks" class="mode-tab is-active">📊 Analisi Titoli</button>
+        <button type="button" id="nav-tab-feed" class="mode-tab">📰 Feed &amp; Topic</button>
+      </nav>
+      <div class="refresh-block">
+        <div class="lang-selector">
+          <label for="lang-select" class="sr-only">Lingua traduzione</label>
+          <select id="lang-select" class="lang-select" title="Traduzione live nella lingua selezionata">
+            <option value="it" selected>🇮🇹 Italiano (Live)</option>
+            <option value="en">🇬🇧 English</option>
+            <option value="orig">🌐 Lingua originale</option>
+          </select>
+        </div>
+        <span class="refresh-time" id="refresh-time">Pronto</span>
+        <button class="button button-ink" type="button" id="refresh-button">↻ Aggiorna</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="access-bar" aria-label="Accesso API">
+        <div><strong>Workstation Standalone / Full-Stack</strong><span>EDGAR point-in-time, prezzi, sentiment multi-orizzonte e LLM locali (Ollama / LM Studio).</span></div>
+        <label class="key-input"><span class="sr-only">Chiave API</span><input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Incolla X-API-Key se richiesta"><button type="button" id="clear-key" class="clear-key">Cancella</button></label>
+      </section>
+
+      <p class="status" id="status" role="status" aria-live="polite">Seleziona o aggiungi un titolo per avviare l'analisi verticale.</p>
+
+      <!-- ========================================================= VIEW 1: VERTICAL STOCK WORKSTATION -->
+      <section id="view-stocks" class="stocks-view" aria-label="Workstation Analisi Titoli">
+        <!-- Multi-Stock Watchlist & Controls -->
+        <section class="watchlist-bar" aria-label="Watchlist Multi-Stock">
+          <form id="watchlist-add-form" class="watchlist-controls">
+            <label class="wl-field wl-search-wrap">
+              <span class="form-label">Cerca Azienda o Ticker</span>
+              <input type="text" id="wl-ticker-input" maxlength="60" autocomplete="off" placeholder="Es. Google, Eni, Intesa o AAPL, ENI.MI" required>
+              <div id="wl-search-results" class="wl-search-results" role="listbox" hidden></div>
+            </label>
+            <label class="wl-field">
+              <span class="form-label">As-Of (PIT)</span>
+              <input type="date" id="wl-asof-input">
+            </label>
+            <label class="wl-field wl-field-llm">
+              <span class="form-label">Modello LLM (Ollama / LM Studio)</span>
+              <select id="stock-llm-select">
+                <option value="">Auto (.env)</option>
+                <option value="__none__">Solo Deterministico (no LLM)</option>
+              </select>
+            </label>
+            <button type="submit" class="button button-ink">+ Aggiungi &amp; Analizza</button>
+            <button type="button" id="btn-refresh-all-stocks" class="button button-subtle">↻ Aggiorna Tutti</button>
+          </form>
+          <div class="watchlist-strip">
+            <span class="topics-label">TITOLI MONITORATI:</span>
+            <div id="watchlist-pills" class="watchlist-pills" role="tablist"></div>
+          </div>
+        </section>
+
+        <!-- Vertical Main Workspace + Multi-Chat Dock -->
+        <div id="stock-workstation" class="stock-workstation">
+          <!-- LEFT: Vertical Sections -->
+          <div class="stock-main-column">
+            <nav class="section-nav" aria-label="Sezioni analisi titolo">
+              <a href="#sec-overview" class="section-link is-active">1. Panoramica &amp; Sintesi</a>
+              <a href="#sec-horizons" class="section-link">2. Orizzonti &amp; Sentiment</a>
+              <a href="#sec-fundamentals" class="section-link">3. Fondamentali EDGAR</a>
+              <a href="#sec-news" class="section-link">4. News &amp; Evidenze</a>
+              <a href="#sec-compare" class="section-link">5. Confronto Multi-Stock</a>
+              <a href="#sec-filings" class="section-link">6. Bilanci Ufficiali &amp; IR</a>
+            </nav>
+
+            <div id="stock-loading-banner" class="stock-status" hidden>Caricamento analisi…</div>
+
+            <!-- Section 1: Panoramica & Sintesi -->
+            <section id="sec-overview" class="ws-section">
+              <div class="ws-section-head">
+                <span class="eyebrow">Sezione 01</span>
+                <h2>Panoramica Titolo &amp; Sintesi Multi-Agente</h2>
+              </div>
+              <div id="stock-header-card" class="stock-card">
+                <p class="muted-note">Seleziona un ticker dalla watchlist o aggiungine uno nuovo per generare il report completo.</p>
+              </div>
+              <div id="stock-contradictions-card" class="stock-card stock-conflicts" hidden></div>
+              <div id="stock-synthesis-card" class="stock-card" hidden></div>
+              <div id="stock-overview-news-card" class="stock-card" hidden></div>
+            </section>
+
+            <!-- Section 2: Orizzonti & Sentiment -->
+            <section id="sec-horizons" class="ws-section">
+              <div class="ws-section-head">
+                <span class="eyebrow">Sezione 02</span>
+                <h2>Orizzonti Temporali: Prezzi &amp; Sentiment News</h2>
+              </div>
+              <div id="stock-horizon-card" class="stock-card">
+                <p class="muted-note">I rendimenti multi-orizzonte (1W–5Y) e il sentiment (Breve, Medio, Lungo, Storico) appariranno qui.</p>
+              </div>
+            </section>
+
+            <!-- Section 3: Fondamentali EDGAR -->
+            <section id="sec-fundamentals" class="ws-section">
+              <div class="ws-section-head ws-section-head-row">
+                <div>
+                  <span class="eyebrow">Sezione 03</span>
+                  <h2>Fondamentali SEC EDGAR, TTM &amp; Fattori</h2>
+                </div>
+                <div class="period-toggle" role="group" aria-label="Periodo bilanci">
+                  <button type="button" id="btn-period-annual" class="topic-pill is-active">Annuali</button>
+                  <button type="button" id="btn-period-quarterly" class="topic-pill">Trimestrali</button>
+                </div>
+              </div>
+              <div id="stock-factors-card" class="stock-card">
+                <p class="muted-note">Fattori Quality, Growth, Value e metriche TTM.</p>
+              </div>
+              <div id="stock-statements-card" class="stock-card">
+                <p class="muted-note">Storico bilanci SEC EDGAR point-in-time.</p>
+              </div>
+            </section>
+
+            <!-- Section 4: News & Evidenze -->
+            <section id="sec-news" class="ws-section">
+              <div class="ws-section-head ws-section-head-row">
+                <div>
+                  <span class="eyebrow">Sezione 04</span>
+                  <h2>News &amp; Evidenze Raccolte</h2>
+                </div>
+                <div class="period-toggle" role="group" aria-label="Filtro orizzonte news">
+                  <button type="button" class="topic-pill is-active" data-news-horizon="all">Tutte</button>
+                  <button type="button" class="topic-pill" data-news-horizon="short">Breve (0-7g)</button>
+                  <button type="button" class="topic-pill" data-news-horizon="medium">Medio (8-90g)</button>
+                  <button type="button" class="topic-pill" data-news-horizon="long">Lungo+</button>
+                </div>
+              </div>
+              <div id="stock-news-card" class="stock-card">
+                <p class="muted-note">Le notizie raccolte per il titolo selezionato appariranno qui.</p>
+              </div>
+            </section>
+
+            <!-- Section 5: Confronto Multi-Stock -->
+            <section id="sec-compare" class="ws-section">
+              <div class="ws-section-head">
+                <span class="eyebrow">Sezione 05</span>
+                <h2>Confronto Multi-Stock (Watchlist)</h2>
+              </div>
+              <div id="stock-compare-card" class="stock-card">
+                <p class="muted-note">Carica 2 o più titoli nella watchlist per confrontare prezzi, fondamentali, sentiment e contraddizioni.</p>
+              </div>
+            </section>
+
+            <!-- Section 6: Bilanci Ufficiali, IR & Document Intelligence -->
+            <section id="sec-filings" class="ws-section">
+              <div class="ws-section-head">
+                <span class="eyebrow">Sezione 06 · Document Intelligence (P06 + P01)</span>
+                <h2>Bilanci Ufficiali, Pagine Investor Relations &amp; Archivio</h2>
+              </div>
+              <div class="stock-card">
+                <form id="filings-discover-form" class="watchlist-controls" style="margin-bottom:0.75rem;">
+                  <label class="wl-field" style="flex:1; min-width:240px;">
+                    <span class="form-label">URL Investor Relations (opzionale — rilevato in automatico se vuoto)</span>
+                    <input type="url" id="ir-url-input" placeholder="https://www.azienda.com/investors">
+                  </label>
+                  <button type="submit" id="btn-discover-filings" class="button button-ink">🔍 Cerca, Archivia &amp; Analizza Documenti</button>
+                </form>
+                <div id="filings-status-notes" class="muted-note" style="margin-bottom:0.65rem;">Premi il pulsante per cercare i bilanci ufficiali su SEC EDGAR, ESEF europeo e pagine Investor Relations aziendali.</div>
+                <div id="filings-ai-report" class="ai-narrative-box" hidden></div>
+                <div id="filings-sections-preview" class="specialists-grid" style="margin-top:0.75rem;"></div>
+                <div id="filings-table-wrap" style="margin-top:0.85rem;"></div>
+              </div>
+            </section>
+          </div>
+
+          <!-- RIGHT: Persistent Multi-Chat Dock -->
+          <aside class="multichat-dock" aria-label="Multi-Chat Analisti per Titolo">
+            <div class="multichat-head">
+              <div>
+                <span class="eyebrow" style="margin-bottom:0.15rem;">Multi-Chat Operativa</span>
+                <h2 class="multichat-title">Discussione &amp; Ricerca</h2>
+              </div>
+              <button type="button" id="btn-clear-stock-chat" class="button button-subtle" title="Pulisci chat del titolo attivo">Pulisci</button>
+            </div>
+            <div id="multichat-tabs" class="multichat-tabs" role="tablist" aria-label="Chat per titolo"></div>
+            <div id="stock-discuss-log" class="multichat-log" aria-live="polite"></div>
+            <div id="stock-followups" class="stock-followups"></div>
+            <form id="stock-discuss-form" class="multichat-form">
+              <div class="multichat-form-row">
+                <select id="stock-expand-scope" class="lang-select" title="Ambito espansione ricerca">
+                  <option value="auto" selected>Espansione: Auto</option>
+                  <option value="fundamentals">Espandi: Fondamentali EDGAR</option>
+                  <option value="news">Espandi: News &amp; Sentiment</option>
+                  <option value="horizon">Espandi: Orizzonte &amp; Prezzi</option>
+                  <option value="none">Solo discussione</option>
+                </select>
+                <button type="submit" class="button button-ink">Invia / Espandi</button>
+              </div>
+              <label class="sr-only" for="stock-discuss-input">Domanda sul titolo</label>
+              <textarea id="stock-discuss-input" rows="2" required minlength="2" maxlength="1000" placeholder="Chiedi o espandi la ricerca sul titolo attivo…"></textarea>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ========================================================= VIEW 2: LEGACY FEED & TOPICS -->
+      <section id="view-feed" hidden aria-label="Feed News e Topic">
+        <section class="topics-bar" aria-label="Selezione Argomento e Profili">
+          <div class="topics-header">
+            <span class="topics-label">ARGOMENTI:</span>
+            <div id="topics-list" class="topics-list" role="tablist">
+              <button type="button" class="topic-pill is-active" data-topic-id="" role="tab" aria-selected="true">Tutti gli argomenti</button>
+            </div>
+            <button type="button" id="btn-new-topic" class="button button-outline topic-new-btn">+ Nuovo Argomento</button>
+            <button type="button" id="btn-sources" class="button button-subtle topic-new-btn">📡 Catalogo Fonti (<span id="sources-count">—</span>)</button>
+            <button type="button" id="btn-desk-agent-global" class="button button-ink topic-new-btn">💬 Parla con l'agente</button>
+          </div>
+          <div id="topic-profile-card" class="topic-profile-card" hidden>
+            <div class="profile-meta">
+              <div>
+                <span class="eyebrow" id="profile-eyebrow">Profilo argomento</span>
+                <h2 class="profile-subject" id="profile-subject">—</h2>
+              </div>
+              <div class="profile-actions">
+                <span class="badge" id="profile-status">attivo</span>
+                <span class="badge" id="profile-schedule">1d</span>
+                <button type="button" id="btn-toggle-pause" class="button button-subtle">Metti in pausa</button>
+                <button type="button" id="btn-profile-sources" class="button button-subtle">Fonti profilo</button>
+                <button type="button" id="btn-desk-agent" class="button button-ink">Desk Agent</button>
+                <button type="button" id="btn-delete-topic" class="button button-subtle">Elimina profilo</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="news-desk" aria-label="Scrivania notizie">
+          <section class="feed-panel" aria-labelledby="feed-heading">
+            <section id="sources-synthesis-card" class="synthesis-card" aria-label="Sintesi delle fonti">
+              <div class="synthesis-header">
+                <div class="synthesis-title-row">
+                  <span class="live-dot" aria-hidden="true"></span>
+                  <h2 class="synthesis-heading">Sintesi delle Fonti &amp; Rassegna</h2>
+                  <span id="synthesis-badge" class="badge">Analisi multi-fonte</span>
+                </div>
+                <div class="synthesis-controls">
+                  <button type="button" id="btn-refresh-synthesis" class="button button-subtle" title="Rielabora la sintesi">↻</button>
+                  <button type="button" id="btn-toggle-synthesis" class="button button-subtle" aria-expanded="true">Riduci</button>
+                </div>
+              </div>
+              <div id="synthesis-body" class="synthesis-body">
+                <p id="synthesis-narrative" class="synthesis-narrative">Elaborazione della sintesi delle fonti in corso…</p>
+                <div class="synthesis-sources-grid">
+                  <span class="tag-title" style="margin:0 0 .3rem;">Ripartizione per fonte:</span>
+                  <div id="synthesis-sources-pills" class="sources-pills"></div>
+                </div>
+                <div class="synthesis-highlights">
+                  <span class="tag-title" style="margin:.6rem 0 .3rem;">Fatti salienti evidenziati dalle fonti:</span>
+                  <ul id="synthesis-highlights-list" class="highlights-list"></ul>
+                </div>
+              </div>
+            </section>
+
+            <div class="panel-title">
+              <div>
+                <p class="eyebrow">Ultime acquisizioni</p>
+                <h1 id="feed-heading">Notizie raccolte</h1>
+              </div>
+              <p class="keyboard-hint"><kbd>↑</kbd><kbd>↓</kbd> scorri <kbd>↵</kbd> apri</p>
+            </div>
+            <div id="feed" class="feed" aria-label="Elenco delle notizie">
+              <div class="state state-loading"><span class="spinner" aria-hidden="true"></span><p>Caricamento del feed…</p></div>
+            </div>
+          </section>
+
+          <aside class="detail-panel" id="detail-panel" aria-labelledby="detail-heading" tabindex="-1">
+            <button type="button" id="back-to-feed" class="back-button">← Torna al feed</button>
+            <div id="detail" class="detail">
+              <div class="state state-idle"><span class="state-glyph" aria-hidden="true">↘</span><h2 id="detail-heading">Seleziona una notizia</h2><p>Il dettaglio editoriale, la fonte e i segnali di analisi appariranno qui.</p></div>
+            </div>
+          </aside>
+        </section>
+      </section>
+    </main>
+
+    <!-- Dialogs for Topic/Source management -->
+    <dialog id="new-topic-dialog" class="dialog">
+      <form id="new-topic-form" method="dialog" class="dialog-content">
+        <div class="dialog-header">
+          <h2>Nuovo Argomento / Profilo</h2>
+          <button type="button" id="btn-close-dialog" class="close-btn" aria-label="Chiudi">×</button>
+        </div>
+        <div class="dialog-body">
+          <label class="form-field">
+            <span class="form-label">Cosa vuoi monitorare?</span>
+            <input type="text" id="new-topic-subject" required minlength="5" maxlength="500" placeholder="Es. Nvidia AI chips & earnings, Tassi BCE…">
+          </label>
+          <label class="form-field">
+            <span class="form-label">Frequenza Report</span>
+            <select id="new-topic-every">
+              <option value="1d" selected>Ogni giorno (1d)</option>
+              <option value="12h">Ogni 12 ore (12h)</option>
+              <option value="6h">Ogni 6 ore (6h)</option>
+              <option value="1w">Settimanale (1w)</option>
+            </select>
+          </label>
+          <label class="form-checkbox">
+            <input type="checkbox" id="new-topic-alerts">
+            <span>Abilita alert prioritari (Telegram / Email)</span>
+          </label>
+        </div>
+        <div class="dialog-footer">
+          <button type="button" id="btn-cancel-topic" class="button button-subtle">Annulla</button>
+          <button type="submit" class="button button-ink">Crea e Avvia</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="profile-sources-dialog" class="dialog">
+      <form id="profile-sources-form" method="dialog" class="dialog-content">
+        <div class="dialog-header">
+          <h2>Fonti del Profilo</h2>
+          <button type="button" id="btn-close-profile-sources" class="close-btn" aria-label="Chiudi">×</button>
+        </div>
+        <div class="dialog-body" id="profile-sources-list"></div>
+        <div class="dialog-footer">
+          <button type="submit" class="button button-ink">Salva Fonti</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="desk-agent-dialog" class="dialog">
+      <form id="desk-agent-form" method="dialog" class="dialog-content">
+        <div class="dialog-header">
+          <h2>Desk Agent (Topic)</h2>
+          <button type="button" id="btn-close-desk-agent" class="close-btn" aria-label="Chiudi">×</button>
+        </div>
+        <div class="dialog-body">
+          <label class="form-field">
+            <span class="form-label">Domanda</span>
+            <input type="text" id="desk-agent-question" required minlength="3" maxlength="500" placeholder="Chiedi una sintesi o un approfondimento…">
+          </label>
+          <div id="desk-agent-answer" class="stock-card"></div>
+        </div>
+        <div class="dialog-footer">
+          <button type="submit" class="button button-ink">Chiedi</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="sources-dialog" class="dialog dialog-wide">
+      <div class="dialog-content">
+        <div class="dialog-header">
+          <h2>Catalogo Fonti Newsagent</h2>
+          <button type="button" id="btn-close-sources" class="close-btn" aria-label="Chiudi">×</button>
+        </div>
+        <div class="dialog-body">
+          <section class="add-source-section">
+            <h3 class="tag-title" style="margin-top:0;">Aggiungi Nuova Fonte RSS</h3>
+            <form id="new-source-form">
+              <div class="form-row">
+                <label class="form-field" style="flex:1; min-width:180px;">
+                  <span class="form-label">Nome Fonte</span>
+                  <input type="text" id="new-source-name" required placeholder="Es. Milano Finanza">
+                </label>
+                <label class="form-field" style="flex:2; min-width:240px;">
+                  <span class="form-label">URL Feed RSS / XML</span>
+                  <input type="url" id="new-source-url" required placeholder="https://www.dominio.it/rss.xml">
+                </label>
+                <label class="form-field" style="width:110px;">
+                  <span class="form-label">Lingua</span>
+                  <select id="new-source-lang">
+                    <option value="it" selected>Italiano</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+                <div class="form-field form-field-btn">
+                  <button type="submit" class="button button-ink">Salva Fonte</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <section class="sources-list-section">
+            <div class="sources-list-header">
+              <h3 class="tag-title" style="margin:0;">Fonti Attive nel Catalogo</h3>
+              <input type="search" id="sources-filter" placeholder="Cerca fonte o dominio…" class="search-input">
+            </div>
+            <div id="sources-table-container" class="sources-table-container">
+              <table class="sources-table">
+                <thead>
+                  <tr>
+                    <th>Nome</th>
+                    <th>Dominio</th>
+                    <th>Provider</th>
+                    <th>Lingua</th>
+                    <th>Stato</th>
+                    <th>Connettività</th>
+                  </tr>
+                </thead>
+                <tbody id="sources-table-body">
+                  <tr><td colspan="6" style="text-align:center;">Caricamento fonti…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
+
+    <footer><span>STOCKNEWS AGENT / WORKSTATION ANALISI TITOLI</span><span id="footer-status">Pronto</span></footer>
+
+    <dialog id="news-preview-dialog" class="dialog dialog-wide">
+      <div class="dialog-content">
+        <div class="dialog-header">
+          <div>
+            <span id="news-modal-meta" class="eyebrow" style="margin-bottom:0.25rem;">Fonte</span>
+            <h2 id="news-modal-title" style="font-size:1.3rem; line-height:1.25;">Dettaglio Notizia</h2>
+          </div>
+          <button type="button" id="btn-close-news-modal" class="close-btn" aria-label="Chiudi">×</button>
+        </div>
+        <div class="dialog-body">
+          <div id="news-modal-badges" class="stock-kpi-row" style="margin-top:0;"></div>
+          <div id="news-modal-ai-box" class="ai-narrative-box" style="margin-top:0.25rem;">
+            <span class="muted-note">Estrazione articolo e sintesi AI nella lingua selezionata in corso…</span>
+          </div>
+          <p id="news-modal-summary" class="muted-note" style="font-size:0.84rem; line-height:1.5; margin-top:0.35rem;"></p>
+        </div>
+        <div class="dialog-footer" style="justify-content:space-between; flex-wrap:wrap;">
+          <button type="button" id="btn-news-ask-ai" class="button button-ink">💬 Analizza questa notizia con AI</button>
+          <div style="display:flex; gap:0.5rem;">
+            <a id="news-modal-ext-link" class="button button-subtle" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Apri fonte esterna ↗</a>
+            <button type="button" id="btn-news-modal-done" class="button button-subtle">Chiudi</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <script src="/dashboard/app.js?v=21" defer></script>
+  </body>
+</html>

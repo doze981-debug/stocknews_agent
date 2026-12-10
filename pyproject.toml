@@ -25,6 +25,8 @@ members = ["libs/*", "providers/*", "services/*"]
 [tool.uv.sources]
 newsagent-contracts = { workspace = true }
 newsagent-common = { workspace = true }
+newsagent-fundamentals = { workspace = true }
+newsagent-ir-archive = { workspace = true }
 newsagent-plugins = { workspace = true }
 newsagent-provider-rss = { workspace = true }
 newsagent-provider-gdelt = { workspace = true }

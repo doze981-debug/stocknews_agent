@@ -262,6 +262,9 @@ async def test_signal_handler_sets_stop():
 
     from newsagent.common.worker import install_signal_handlers
 
+    if os.name == "nt":
+        pytest.skip("Windows cannot deliver SIGTERM through os.kill to a Python handler")
+
     stop = asyncio.Event()
     install_signal_handlers(stop)
     os.kill(os.getpid(), signal.SIGTERM)

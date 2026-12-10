@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "stocknews-agent": {
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "newsagent.mcp"],
+      "env": {
+        "NEWSAGENT_MCP_STANDALONE": "1",
+        "NEWSAGENT_API_URL": "http://127.0.0.1:8081"
+      }
+    }
+  }
+}

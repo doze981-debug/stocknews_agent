@@ -143,6 +143,26 @@ async def test_llm_call_args_and_cost_charged(redis, prompt, monkeypatch):
     assert await budget.spent() == pytest.approx(0.25)
 
 
+async def test_llm_uses_configured_local_endpoint(redis, prompt, monkeypatch):
+    seen = {}
+
+    async def fake(model, **kw):
+        seen.update(kw)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID))])
+
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    llm = LlmEnricher(
+        "ollama/qwen3.5:9b",
+        None,
+        prompt,
+        LlmBudget(redis, 10.0),
+        api_base="http://host.docker.internal:11434",
+    )
+
+    assert await llm.enrich("Title", "Body", [_topic("fed-rates")]) is not None
+    assert seen["api_base"] == "http://host.docker.internal:11434"
+
+
 async def test_summarize_returns_text_and_charges_budget(redis, tmp_path, monkeypatch):
     p = tmp_path / "digest_v1.md"
     p.write_text("Summarize {topic}")

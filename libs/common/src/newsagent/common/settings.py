@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     prompts_dir: Path = Path("config/prompts")
     llm_model: str = "anthropic/claude-haiku-4-5"
     llm_fallback_model: str | None = None
+    # Optional endpoint for a self-hosted LiteLLM provider (for example Ollama).
+    llm_api_base: str | None = None
     llm_daily_budget_usd: float = 2.0
     llm_mock_response: str | None = None  # test/e2e only
     api_key: str = ""
@@ -57,6 +59,9 @@ class Settings(BaseSettings):
     health_port: int = 8080
     # Topic manager
     admin_api_key: str = ""  # bootstraps the admin user when no user exists
+    # In development, the local dashboard may use the existing admin without an API key.
+    # This is ignored when ENV=prod.
+    local_dashboard_access: bool = False
     feedback_secret: str = ""  # HMAC key for signed feedback links (required in prod)
     public_base_url: str = "http://localhost:8080"
     sec_user_agent: str = ""  # SEC EDGAR requires a descriptive User-Agent with contact

@@ -135,4 +135,8 @@ async def run_consumer(
 def install_signal_handlers(stop: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            # Windows' ProactorEventLoop does not support add_signal_handler.
+            signal.signal(sig, lambda _signum, _frame: loop.call_soon_threadsafe(stop.set))

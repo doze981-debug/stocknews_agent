@@ -144,7 +144,7 @@ def test_sink_digest_is_gone(base, prod, e2e):
 def test_only_api_publishes_ports(base):
     for name, s in base["services"].items():
         if name == "api":
-            assert s["ports"] == ["127.0.0.1:8080:8080"]
+            assert s["ports"] == ["127.0.0.1:${API_HOST_PORT:-8080}:8080"]
         elif name in ("postgres", "redis", "rsshub", "bootstrap") or name in SERVICES:
             assert "ports" not in s, name
 

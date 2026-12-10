@@ -46,6 +46,7 @@ def make_llm_call(
     mock_response: str | None = None,
     *,
     unpriced_cost_usd: float = DEFAULT_UNPRICED_COST_USD,
+    api_base: str | None = None,
 ) -> LlmCall:
     """JSON-mode completion at temperature 0 with a fallback model; None if both fail.
 
@@ -64,6 +65,8 @@ def make_llm_call(
             }
             if mock_response is not None:
                 kwargs["mock_response"] = mock_response
+            if api_base:
+                kwargs["api_base"] = api_base
             try:
                 resp = await litellm.acompletion(m, **kwargs)
                 try:

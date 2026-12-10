@@ -18,6 +18,8 @@ x-app: &app
   stop_grace_period: 60s
   volumes:
     - &config-mount ../config:/app/config:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   depends_on: &app-deps
     migrate:
       condition: service_completed_successfully
@@ -102,7 +104,7 @@ services:
       dockerfile: deploy/Dockerfile
     command: python -m newsagent.api
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${API_HOST_PORT:-8080}:8080"
 
   scheduler:
     <<: *app

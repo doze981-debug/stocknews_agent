@@ -193,6 +193,15 @@ async def test_create_topic_202_and_profile_request_published(http, db, redis):
     assert row.report_tz == "America/New_York" and row.alerts_enabled is True
 
 
+async def test_local_dashboard_access_uses_existing_admin_without_api_key(db, bus, redis, clock):
+    async with db.begin() as conn:
+        await tr.create_user(conn, "admin@local", role="admin")
+    app = make_app(db, bus, redis, clock, local_dashboard_access=True)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        response = await client.get("/v1/topics")
+    assert response.status_code == 200
+
+
 async def test_create_slug_collision_retries(http, db, redis, monkeypatch):
     from newsagent.api import v1
 

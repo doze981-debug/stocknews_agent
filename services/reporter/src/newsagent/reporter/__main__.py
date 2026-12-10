@@ -60,6 +60,7 @@ async def main(argv: list[str] | None = None) -> int:
             settings.prompts_dir / PROMPT_NAME,
             budget,
             mock_response=settings.llm_mock_response,
+            api_base=settings.llm_api_base,
         )
         # Live address books: owner channels verified after start are picked up on refresh.
         notifier = MultiNotifier(

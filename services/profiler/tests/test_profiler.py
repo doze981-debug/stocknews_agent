@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import fakeredis
 import httpx
@@ -368,6 +369,20 @@ async def test_litellm_call_falls_back_then_returns_none(fredis, monkeypatch):
     call = profiler_llm.make_llm_call("m1", "m2")
     assert await call("p") is None
     assert seen == ["m1", "m2"]
+
+
+async def test_litellm_call_uses_configured_local_endpoint(fredis, monkeypatch):
+    seen: dict = {}
+
+    async def fake(model, **kw):
+        seen.update(kw)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))])
+
+    monkeypatch.setattr(profiler_llm.litellm, "acompletion", fake)
+    call = profiler_llm.make_llm_call("ollama/qwen3.5:9b", None, api_base="http://local")
+
+    assert await call("p") == '{"ok": true}'
+    assert seen["api_base"] == "http://local"
 
 
 # ------------------------------------------------------------------ proposed feeds

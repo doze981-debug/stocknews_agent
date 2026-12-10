@@ -1,17 +1,23 @@
 """FastAPI application: article queries, DLQ inspection/replay, manual job triggers and the
 authenticated topic-management API `/v1` (spec 7)."""
 
+import asyncio
 import json
 import logging
 import re
 import secrets
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+import httpx
 import structlog
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from newsagent.api.v1 import build_v1_router, slugify
 from newsagent.common.auth import hash_key
 from newsagent.common.db import repository
@@ -26,7 +32,7 @@ from newsagent.contracts.bus import DATA_FIELD, EventBus
 from newsagent.contracts.config import TopicsConfig
 from newsagent.contracts.events import FetchJob
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 log = structlog.get_logger()
@@ -36,11 +42,18 @@ __all__ = ["RedactFeedbackTokens", "check_startup", "create_app", "slugify"]
 
 _ID_RE = re.compile(r"^\d+-\d+$")
 _REPLAY_STREAMS = {streams.JOBS, streams.RAW, streams.LINKS, streams.ENRICHED, streams.ALERTS}
+_DASHBOARD_PATH = Path(__file__).parent / "static" / "dashboard" / "index.html"
 
 
 class JobRequest(BaseModel):
     topic_id: str
     provider: str | None = None
+
+
+class BatchTranslateRequest(BaseModel):
+    texts: list[str] = Field(..., max_length=100)
+    target: str = "it"
+    source: str = "auto"
 
 
 def _s(value: Any) -> str:
@@ -138,6 +151,170 @@ def create_app(
     else:  # interactive docs and the schema would otherwise be public
         app = FastAPI(title="newsagent api", docs_url=None, redoc_url=None, openapi_url=None)
 
+    @app.middleware("http")
+    async def add_no_cache_for_dashboard(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/dashboard"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        return response
+
+    app.mount("/dashboard", StaticFiles(directory=_DASHBOARD_PATH.parent), name="dashboard")
+
+    @app.get("/", include_in_schema=False)
+    async def dashboard() -> FileResponse:
+        """Serve the read-only operations console; article access remains API-key protected."""
+        return FileResponse(
+            _DASHBOARD_PATH,
+            headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
+        )
+
+    _translation_cache: dict[tuple[str, str], str] = {}
+
+    async def _do_translate(
+        text_val: str, target: str, source: str, client: httpx.AsyncClient
+    ) -> str:
+        key = (text_val.strip(), target)
+        if not key[0]:
+            return ""
+        if key in _translation_cache:
+            return _translation_cache[key]
+        try:
+            res = await client.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": source, "tl": target, "dt": "t", "q": key[0]},
+            )
+            if res.status_code == 200:
+                data = res.json()
+                if data and isinstance(data, list) and data[0]:
+                    tr_text = "".join(seg[0] for seg in data[0] if seg and seg[0])
+                    if len(_translation_cache) > 2000:
+                        _translation_cache.clear()
+                    _translation_cache[key] = tr_text
+                    return tr_text
+        except Exception:  # noqa: BLE001
+            log.warning("translation_failed", text_len=len(text_val), target=target)
+        return text_val
+
+    @app.get("/translate")
+    async def translate_text(
+        q: str = Query(..., min_length=1, max_length=3000),
+        target: str = Query(default="it", pattern=r"^[a-z]{2}(-[A-Za-z]{2})?$"),
+        source: str = Query(default="auto"),
+    ) -> dict[str, str]:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            res = await _do_translate(q, target, source, client)
+            return {"original": q, "translated": res, "target": target}
+
+    @app.post("/translate/batch")
+    async def translate_batch(req: BatchTranslateRequest) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            tasks = [_do_translate(t, req.target, req.source, client) for t in req.texts]
+            translated = await asyncio.gather(*tasks)
+            return {"translated": list(translated), "target": req.target}
+
+    @app.get("/synthesis")
+    async def get_sources_synthesis(
+        topic_id: str | None = None,
+        target: str = Query(default="it", pattern=r"^[a-z]{2}(-[A-Za-z]{2})?$"),
+        limit: int = Query(default=60, ge=5, le=200),
+    ) -> dict[str, Any]:
+        async with engine.connect() as conn:
+            articles = await repository.query_articles(
+                conn,
+                topic_ids=[topic_id] if topic_id else None,
+                canonical_only=False,
+                limit=limit,
+            )
+        if not articles:
+            return {
+                "total_articles": 0,
+                "sources": [],
+                "narrative": "Nessuna notizia disponibile per elaborare la sintesi delle fonti.",
+                "highlights": [],
+            }
+
+        domain_counts = Counter(a.source_domain for a in articles)
+        total = len(articles)
+
+        def friendly_name(dom: str) -> str:
+            d = dom.lower()
+            if "ansa" in d:
+                return "ANSA"
+            if "ilsole24ore" in d:
+                return "Il Sole 24 Ore"
+            if "finanzaonline" in d:
+                return "Finanza Online"
+            if "federalreserve" in d:
+                return "Federal Reserve"
+            if "ecb" in d:
+                return "BCE"
+            if "bankofengland" in d:
+                return "Bank of England"
+            if "google" in d:
+                return "Google News"
+            if "techcrunch" in d:
+                return "TechCrunch"
+            if "hdblog" in d:
+                return "HDblog"
+            if "coindesk" in d:
+                return "CoinDesk"
+            return dom.replace("www.", "")
+
+        sources_summary = [
+            {
+                "domain": dom,
+                "name": friendly_name(dom),
+                "count": count,
+                "percent": round((count / total) * 100, 1),
+            }
+            for dom, count in domain_counts.most_common()
+        ]
+
+        sorted_articles = sorted(
+            articles,
+            key=lambda x: (
+                bool(x.is_canonical),
+                max((x.relevance or {}).values()) if x.relevance else 0.5,
+                x.published_at or x.ingested_at,
+            ),
+            reverse=True,
+        )
+
+        top_items = sorted_articles[:6]
+        raw_highlights = [a.title for a in top_items if a.title]
+
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            tr_highlights = [
+                await _do_translate(h, target, "auto", client) for h in raw_highlights
+            ]
+
+        source_names = [s["name"] for s in sources_summary[:4]]
+        if len(sources_summary) > 4:
+            sources_str = ", ".join(source_names) + f" e altri {len(sources_summary) - 4} canali"
+        else:
+            sources_str = ", ".join(source_names)
+
+        if target == "it":
+            narrative = (
+                f"Rassegna aggregata su {total} notizie monitorate attraverso {len(sources_summary)} fonti "
+                f"({sources_str}). I contributi principali evidenziano aggiornamenti in tempo reale "
+                f"con un focus editoriale primario sulle ultime dichiarazioni e sviluppi di mercato."
+            )
+        else:
+            narrative = (
+                f"Aggregated synthesis across {total} articles from {len(sources_summary)} sources "
+                f"({sources_str}). Key reporting focuses on recent market developments and verified releases."
+            )
+
+        return {
+            "total_articles": total,
+            "sources": sources_summary,
+            "narrative": narrative,
+            "highlights": tr_highlights,
+        }
+
     def _is_legacy(key: str) -> bool:
         return bool(api_key) and secrets.compare_digest(key.encode(), api_key.encode())
 
@@ -150,6 +327,11 @@ def create_app(
     async def current_user(x_api_key: str | None = Header(default=None)) -> UserRow:
         """User owning the `X-API-Key` (sha256 lookup of a non-revoked key); 401 otherwise."""
         user = await _user_for(x_api_key) if x_api_key else None
+        # The development compose file only publishes the API on 127.0.0.1. This opt-in mode
+        # avoids putting a secret in browser code for the single local operator.
+        if user is None and settings.env == "dev" and settings.local_dashboard_access:
+            async with engine.connect() as conn:
+                user = await tr.get_admin_user(conn)
         if user is None:
             raise HTTPException(status_code=401, detail="invalid api key")
         return user
